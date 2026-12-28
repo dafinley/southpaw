@@ -11,7 +11,10 @@ export interface Finding {
 
 export interface PostureReport {
   status: PostureStatus;
-  score: number;
+  checks: Record<string, "pass" | "fail" | "unknown">;
+  risk_total: number;
+  warn_threshold: number;
+  fail_threshold: number;
   findings: Finding[];
   identity: Record<string, unknown>;
   filesystem: Record<string, unknown>;

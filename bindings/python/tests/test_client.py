@@ -19,40 +19,8 @@ from southpaw import (  # noqa: E402
 
 def write_fake_southpaw(directory: pathlib.Path) -> pathlib.Path:
     path = directory / "southpaw"
-    path.write_text(
-        """#!/bin/sh
-if [ -n "$ARGS_FILE" ]; then
-  printf '%s\\n' "$*" > "$ARGS_FILE"
-fi
-
-case "$FAKE_SOUTHPAW_STATUS" in
-  pass)
-    printf '{"status":"pass","findings":[]}'
-    exit 0
-    ;;
-  warn)
-    printf '{"status":"warn","findings":[]}'
-    exit 1
-    ;;
-  fail)
-    printf '{"status":"fail","findings":[{"id":"x"}]}'
-    exit 2
-    ;;
-  invalid-json)
-    printf 'not-json'
-    exit 0
-    ;;
-  command-error)
-    printf 'boom' >&2
-    exit 42
-    ;;
-esac
-
-printf '{"status":"pass","findings":[]}'
-exit 0
-""",
-        encoding="utf-8",
-    )
+    fixture = pathlib.Path(__file__).resolve().parents[2] / "testdata" / "fake-southpaw.sh"
+    path.write_bytes(fixture.read_bytes())
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     return path
 
@@ -62,7 +30,7 @@ class CheckPostureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             southpaw_bin = write_fake_southpaw(pathlib.Path(tmp))
 
-            for status in ["pass", "warn", "fail"]:
+            for status in ["pass", "warn", "degraded", "fail"]:
                 report = check_posture(
                     policy_file="southpaw.yaml",
                     mode="warn",
@@ -88,6 +56,26 @@ class CheckPostureTests(unittest.TestCase):
                 args_file.read_text(encoding="utf-8").strip(),
                 "check --format json --policy southpaw.yaml --mode degraded",
             )
+
+    def test_require_rejects_inconsistent_reports(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = write_fake_southpaw(pathlib.Path(tmp))
+            for name in (
+                "empty", "null", "unknown", "mismatch", "bad-check",
+                "bad-findings", "incomplete", "bad-risk", "missing-score",
+            ):
+                with self.subTest(name=name), self.assertRaises(PostureCommandError):
+                    require_posture(southpaw_bin=str(binary), env={"FAKE_SOUTHPAW_STATUS": name})
+
+    def test_command_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(PostureCommandError):
+                check_posture(southpaw_bin=str(pathlib.Path(tmp) / "missing"))
+            with self.assertRaises(PostureCommandError):
+                check_posture(southpaw_bin=str(write_fake_southpaw(pathlib.Path(tmp))),
+                              extra_args=["--exec", "echo"])
+            with self.assertRaises(PostureCommandError):
+                check_posture(southpaw_bin=str(pathlib.Path(tmp) / "southpaw"), policy_file="--exec")
 
     def test_invalid_json_raises_command_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

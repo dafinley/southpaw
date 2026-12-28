@@ -1,13 +1,13 @@
 use std::{
-    collections::BTreeMap,
     env,
-    io::IsTerminal,
+    ffi::OsString,
+    io::{IsTerminal, Write},
     path::PathBuf,
     process::{self, Command},
 };
 
 use southpaw_core::{
-    policy::RunMode, FindingSection, FindingSeverity, Policy, PostureReport, PostureStatus,
+    policy::RunMode, CheckOutcome, FindingSeverity, Policy, PostureReport, PostureStatus,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -76,7 +76,6 @@ struct CheckArgs {
     policy_file: PathBuf,
     output_format: OutputFormat,
     mode_override: Option<RunMode>,
-    exec_cmd: Vec<String>,
 }
 
 fn main() {
@@ -90,10 +89,27 @@ fn main() {
 }
 
 fn run() -> Result<i32, String> {
-    let raw_args: Vec<String> = env::args().skip(1).collect();
+    // Everything after --exec belongs to the child, including non-UTF-8 arguments.
+    let mut args = env::args_os().skip(1);
+    let mut raw_args = Vec::new();
+    let mut exec_cmd = Vec::new();
+    while let Some(arg) = args.next() {
+        if arg == "--exec" {
+            exec_cmd.extend(args);
+            if exec_cmd.is_empty() {
+                return Err("missing command after --exec".into());
+            }
+            break;
+        }
+        raw_args.push(
+            arg.into_string()
+                .map_err(|_| "invalid UTF-8 in southpaw option")?,
+        );
+    }
 
-    // Handle --help / -h (can appear anywhere)
-    if raw_args.iter().any(|a| a == "-h" || a == "--help") {
+    if (raw_args.is_empty() && exec_cmd.is_empty())
+        || raw_args.iter().any(|a| a == "-h" || a == "--help")
+    {
         print_help();
         return Ok(0);
     }
@@ -104,14 +120,11 @@ fn run() -> Result<i32, String> {
         return Ok(0);
     }
 
-    // Handle no args — show help
-    if raw_args.is_empty() {
-        print_help();
-        return Ok(0);
-    }
-
     // Handle `init` subcommand
     if raw_args.first().map(String::as_str) == Some("init") {
+        if !exec_cmd.is_empty() {
+            return Err("init does not accept --exec".into());
+        }
         return handle_init(&raw_args[1..]);
     }
 
@@ -125,13 +138,13 @@ fn run() -> Result<i32, String> {
 
     print_report(&report, args.output_format)?;
 
-    if !args.exec_cmd.is_empty() && !matches!(report.status, PostureStatus::Fail) {
-        let cmd_display = args.exec_cmd.join(" ");
+    if !exec_cmd.is_empty() && report.status != PostureStatus::Fail {
+        std::io::stdout().flush().map_err(|e| e.to_string())?;
         eprintln!(
-            "southpaw: {} — launching {cmd_display}",
+            "southpaw: {} - launching application",
             status_label(report.status)
         );
-        return exec_process(&args.exec_cmd);
+        return exec_process(&exec_cmd);
     }
 
     Ok(exit_code_for_status(report.status))
@@ -139,10 +152,6 @@ fn run() -> Result<i32, String> {
 
 fn handle_init(args: &[String]) -> Result<i32, String> {
     let path = PathBuf::from("southpaw.yaml");
-    if path.exists() {
-        return Err("southpaw.yaml already exists in current directory".to_string());
-    }
-
     let mut template_name = "default";
     let mut i = 0usize;
     while i < args.len() {
@@ -157,7 +166,18 @@ fn handle_init(args: &[String]) -> Result<i32, String> {
     }
 
     let template = policy_template(template_name)?;
-    std::fs::write(&path, template).map_err(|e| format!("failed to write southpaw.yaml: {e}"))?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                "southpaw.yaml already exists in current directory".to_string()
+            }
+            _ => format!("failed to create southpaw.yaml: {e}"),
+        })?;
+    file.write_all(template.as_bytes())
+        .map_err(|e| format!("failed to write southpaw.yaml: {e}"))?;
     eprintln!("Created southpaw.yaml from `{template_name}` template — edit it to define your security policy.");
     Ok(0)
 }
@@ -194,6 +214,7 @@ severity:
 
 enforcement:
   mode: fail
+  on_unknown: fail
 "#,
         ),
         "python-runtime" => Ok(include_str!("../../../examples/policies/python-runtime.yaml")),
@@ -217,8 +238,6 @@ fn parse_args(args: Vec<String>) -> Result<CheckArgs, String> {
     let mut policy_file: Option<PathBuf> = None;
     let mut output_format: Option<OutputFormat> = None;
     let mut mode_override: Option<RunMode> = None;
-    let mut exec_cmd = Vec::new();
-
     while i < args.len() {
         match args[i].as_str() {
             "--policy" => {
@@ -238,14 +257,6 @@ fn parse_args(args: Vec<String>) -> Result<CheckArgs, String> {
                 i += 1;
                 let value = args.get(i).ok_or("missing value for --mode")?;
                 mode_override = Some(parse_run_mode(value)?);
-            }
-            "--exec" => {
-                i += 1;
-                if i >= args.len() {
-                    return Err("missing command after --exec".to_string());
-                }
-                exec_cmd = args[i..].to_vec();
-                break;
             }
             value => return Err(format!("unknown argument `{value}`")),
         }
@@ -278,7 +289,6 @@ fn parse_args(args: Vec<String>) -> Result<CheckArgs, String> {
         policy_file,
         output_format,
         mode_override,
-        exec_cmd,
     })
 }
 
@@ -301,7 +311,7 @@ fn parse_run_mode(value: &str) -> Result<RunMode, String> {
     }
 }
 
-fn exec_process(exec_cmd: &[String]) -> Result<i32, String> {
+fn exec_process(exec_cmd: &[OsString]) -> Result<i32, String> {
     let mut cmd = Command::new(&exec_cmd[0]);
     if exec_cmd.len() > 1 {
         cmd.args(&exec_cmd[1..]);
@@ -311,7 +321,7 @@ fn exec_process(exec_cmd: &[String]) -> Result<i32, String> {
     {
         use std::os::unix::process::CommandExt;
         let err = cmd.exec();
-        Err(format!("failed to exec `{}`: {err}", exec_cmd.join(" ")))
+        Err(format!("failed to exec {:?}: {err}", exec_cmd[0]))
     }
 
     #[cfg(not(unix))]
@@ -338,7 +348,7 @@ options:
   --format text|json  Output format (default: text)
   --json              Shorthand for --format json
   --mode <mode>       Override enforcement mode (warn|fail|degraded)
-  --exec <cmd> ...    Run <cmd> if southpaw does not fail
+  --exec <cmd> ...    Run <cmd> if permitted, forwarding all remaining arguments
   -h, --help          Show this help
   -v, --version       Show version
 
@@ -356,6 +366,7 @@ exit codes:
   0  pass
   1  warn or degraded
   2  fail (or error)
+  After --exec starts the application, its exit code applies.
 
 environment variables:
   SOUTHPAW_POLICY  Path to policy file (used when --policy is not provided)
@@ -392,42 +403,30 @@ fn print_report(report: &PostureReport, output_format: OutputFormat) -> Result<(
             );
             println!();
 
-            let mut by_section: BTreeMap<&str, Vec<&southpaw_core::Finding>> = BTreeMap::new();
+            for (id, outcome) in &report.checks {
+                let (label, color) = match outcome {
+                    CheckOutcome::Pass => ("pass", c.green),
+                    CheckOutcome::Fail => ("fail", c.red),
+                    CheckOutcome::Unknown => ("unknown", c.yellow),
+                };
+                println!("  {color}{label:7}{reset} {id}", reset = c.reset);
+            }
+            if !report.findings.is_empty() {
+                println!("\n{bold}Findings:{reset}", bold = c.bold, reset = c.reset);
+            }
             for finding in &report.findings {
-                by_section
-                    .entry(section_name(&finding.section))
-                    .or_default()
-                    .push(finding);
-            }
-
-            let sections = [
-                (FindingSection::Identity, "Identity"),
-                (FindingSection::Filesystem, "Filesystem"),
-                (FindingSection::Sandbox, "Sandbox"),
-                (FindingSection::Network, "Network"),
-                (FindingSection::Runtime, "Runtime"),
-            ];
-
-            for (_section, name) in &sections {
-                println!("{bold}{name}:{reset}", bold = c.bold, reset = c.reset);
-                if let Some(findings) = by_section.get(name) {
-                    for finding in findings {
-                        let (marker, color) = severity_marker_colored(&finding.severity, &c);
-                        println!(
-                            "  {color}{marker}{reset} {msg} {dim}({id}){reset}",
-                            color = color,
-                            marker = marker,
-                            reset = c.reset,
-                            msg = finding.message,
-                            dim = c.dim,
-                            id = finding.id,
-                        );
-                    }
-                } else {
-                    println!("  {green}ok{reset}", green = c.green, reset = c.reset);
+                let (marker, color) = severity_marker_colored(&finding.severity, &c);
+                println!(
+                    "  {color}{marker}{reset} {msg} ({id})",
+                    reset = c.reset,
+                    msg = finding.message,
+                    id = finding.id
+                );
+                for (key, value) in &finding.details {
+                    println!("    {key}: {}", value.escape_debug());
                 }
-                println!();
             }
+            println!();
 
             let risk_color = if report.risk_total >= report.fail_threshold {
                 c.red
@@ -460,16 +459,6 @@ fn severity_marker_colored<'a>(sev: &FindingSeverity, c: &'a Colors) -> (&'stati
     }
 }
 
-fn section_name(section: &FindingSection) -> &'static str {
-    match section {
-        FindingSection::Identity => "Identity",
-        FindingSection::Filesystem => "Filesystem",
-        FindingSection::Sandbox => "Sandbox",
-        FindingSection::Network => "Network",
-        FindingSection::Runtime => "Runtime",
-    }
-}
-
 fn status_label(status: PostureStatus) -> &'static str {
     match status {
         PostureStatus::Pass => "PASS",
@@ -490,7 +479,7 @@ fn exit_code_for_status(status: PostureStatus) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::{exit_code_for_status, policy_template};
-    use southpaw_core::PostureStatus;
+    use southpaw_core::{Policy, PostureStatus};
 
     #[test]
     fn exit_codes_match_documented_statuses() {
@@ -510,8 +499,7 @@ mod tests {
             "rust-runtime",
         ] {
             let template = policy_template(name).expect("template exists");
-            assert!(template.contains("version:"));
-            assert!(template.contains("enforcement:"));
+            Policy::from_str(template, Some("yaml")).expect("valid policy");
         }
     }
 

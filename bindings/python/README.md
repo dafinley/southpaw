@@ -10,7 +10,11 @@ It is the fastest path to Python support because it avoids native extension pack
 pip install -e ./bindings/python
 ```
 
-The `southpaw` binary must be installed and available on `PATH` (or passed explicitly).
+Use the matching v0.2 CLI on `PATH` or pass an absolute path as `southpaw_bin`.
+See the [Python demo](../../examples/languages/python/README.md). Both functions
+raise `PostureCommandError` for malformed reports, status/exit mismatches and
+command failures. Only `require_posture` raises `PostureFailure` for a valid
+failure report. Inspect `report["checks"]` for individual outcomes.
 
 ## Usage
 

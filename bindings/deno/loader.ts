@@ -7,7 +7,9 @@ export type SouthpawWasmModule = {
 
 export async function loadWasmBindings(): Promise<SouthpawWasmModule> {
   try {
-    const mod = await import("./pkg/southpaw_deno_wasm.js");
+    // The generated module is optional until the first call.
+    const modulePath = "./pkg/southpaw_deno_wasm.js";
+    const mod = await import(modulePath);
     if (typeof mod.default === "function") {
       await mod.default();
     }

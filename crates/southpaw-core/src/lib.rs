@@ -8,11 +8,12 @@ use std::path::Path;
 pub use error::{Error, Result};
 pub use policy::Policy;
 pub use report::{
-    Finding, FindingSection, FindingSeverity, FsReport, IdentityReport, NetworkReport,
-    PostureReport, PostureStatus, SandboxReport,
+    CheckOutcome, Finding, FindingSection, FindingSeverity, FsReport, IdentityReport,
+    NetworkReport, PostureReport, PostureStatus, SandboxReport,
 };
 
 pub fn check_posture(policy: &Policy) -> Result<PostureReport> {
+    policy.validate()?;
     checks::collect(policy)
 }
 

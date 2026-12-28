@@ -1,6 +1,6 @@
 {
   "tasks": {
-    "check": "deno run --allow-read --allow-net mod.ts"
+    "check": "deno check mod.ts"
   },
   "imports": {}
 }

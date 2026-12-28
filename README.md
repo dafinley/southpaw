@@ -1,79 +1,136 @@
 # Southpaw
 
-Southpaw is a runtime posture checker scaffold for Linux-hosted applications and containers.
+Southpaw checks a Linux process and its container at startup. It can report what
+it observes or refuse to start the application. The Rust core powers the CLI,
+Rust library and Node/Bun addon. Python and Go call the CLI.
 
-## What is in this scaffold
+## Try it
 
-- Rust workspace with:
-  - `southpaw-core` (policy + report model + Linux checks skeleton)
-  - `southpaw` (ergonomic Rust app wrapper)
-  - `southpaw-cli` (text/JSON output, exit codes, env overrides, `--exec`)
-- Node/Bun binding skeleton (`bindings/node`) with N-API Rust crate stub
-- Deno binding skeleton (`bindings/deno`) with WASM crate stub and TS wrapper
-- Python CLI wrapper package scaffold (`bindings/python`)
-- Go CLI wrapper module scaffold (`bindings/go`)
-- Example policies (`examples/southpaw.yaml`, `examples/policies/*`)
-- Docker entrypoint examples for Python/Go/Rust (`examples/docker/*`)
-- Runnable language demos for Node/Bun, Deno, Python, Go, and Rust (`examples/languages/*`)
-- GitHub Actions CI starter workflow
+From the repository root with stable Rust installed:
 
-## Quick start (CLI)
-
-```bash
-cargo run -p southpaw-cli -- check --policy examples/southpaw.yaml
+```sh
+cargo build --locked -p southpaw-cli
+export PATH="$PWD/target/debug:$PATH"
+southpaw --version
+southpaw check --policy examples/languages/python/southpaw.yaml --json
 ```
 
-JSON output:
+This demo requires a non-root user, allows writable mounts and makes no network
+probe. On macOS or another unsupported platform it reports `warn` and exits 1.
+For a reproducible Linux run, use `make test-docker` or a
+[language demo](examples/languages/README.md).
 
-```bash
-cargo run -p southpaw-cli -- check --policy examples/southpaw.yaml --format json
+## Gate an application
+
+```sh
+southpaw init --template python-runtime
+southpaw check --policy southpaw.yaml --mode warn --json
+# Review the findings and edit southpaw.yaml for your deployment.
+southpaw check --policy southpaw.yaml --mode fail --exec python -m my_service
 ```
 
-Entrypoint mode:
+`init` creates `southpaw.yaml` without overwriting a file. Choose `default`,
+`minimal`, `python-runtime`, `go-runtime` or `rust-runtime`. Review the
+[example policy](examples/southpaw.yaml) and [presets](examples/policies/README.md)
+before deployment. In particular, the default example restricts UIDs and the
+runtime templates enable a TCP metadata probe.
 
-```bash
-cargo run -p southpaw-cli -- check --policy examples/southpaw.yaml --exec node server.js
+CLI options take precedence over `SOUTHPAW_POLICY`, `SOUTHPAW_FORMAT` and
+`SOUTHPAW_MODE`. Treat these variables, the binary and the policy as trusted
+deployment inputs. The default policy file is `southpaw.yaml`.
+
+| Status | Check exit | With `--exec` |
+| --- | --- | --- |
+| `pass` | 0 | Start |
+| `warn`, `degraded` | 1 | Start |
+| `fail` | 2 | Block |
+| Configuration or command error | 2 | No successful launch |
+
+The CLI prints its report before launching. Pass the executable and arguments as
+separate tokens after `--exec`. Southpaw forwards all of them, including
+`--help` and `--version`, without shell parsing. On Unix the application
+replaces Southpaw and its exit status applies. Use a check without `--exec`
+when stdout must contain a single JSON report.
+
+## Policy and reports
+
+```yaml
+version: "1.0"
+identity:
+  require_non_root: true
+filesystem:
+  deny_writable_root: true
+  allowed_writable_paths: ["/tmp"]
+sandbox:
+  require_seccomp: true
+  require_no_new_privs: true
+enforcement:
+  mode: fail
+  on_unknown: fail
 ```
 
-Environment-driven overrides:
+- `checks` maps each evaluated check ID to `pass`, `fail` or `unknown`.
+  Disabled checks are omitted. Use these outcomes to distinguish missing
+  evidence from false or empty observations in the section data.
+- `findings` describes violations and missing evidence. Required controls block
+  even when `risk_total` is below `fail_threshold`. Effective capabilities and
+  UID/GID mismatches are advisory and can accumulate enough risk to block.
+  A warning finding triggers at least a warning even below `warn_threshold`.
+- `on_unknown` defaults to `fail` for required checks. Unknowns add zero
+  points. Set it to `warn` to permit missing evidence without relaxing confirmed
+  violations. Advisory unknowns always warn.
+- `mode` defaults to `fail`. Mode `warn` downgrades failures to warnings.
+  Mode `degraded` converts any non-pass decision to `degraded`. The application
+  must implement any feature restrictions. Modes leave individual outcomes
+  intact. Invalid policies always stop execution.
 
-```bash
-SOUTHPAW_POLICY=examples/policies/python-runtime.yaml SOUTHPAW_MODE=warn cargo run -p southpaw-cli -- --exec python app.py
-```
+The JSON report includes `status`, `checks`, `findings`, `risk_total`,
+`warn_threshold`, `fail_threshold`, `identity`, `filesystem`, `sandbox` and
+`network`. A finding's `score` contributes to `risk_total`.
 
-Initialize a policy in the current project:
+## Upgrading to 0.2.0
 
-```bash
-cargo run -p southpaw-cli -- init
-```
+1. Use a quoted policy `version: "1.0"` in YAML or `"version": "1.0"` in JSON.
+   Remove unknown keys, null sections and conflicting settings. Omit optional
+   sections for defaults. Thresholds must satisfy `0 < warn_threshold <= fail_threshold`.
+2. Run in `--mode warn` in a representative container first. Review writable
+   mounts, effective UID and unknown checks. Unsupported platforms now block
+   by default. The demo policies explicitly relax this for local testing.
+3. Upgrade the CLI and wrappers together. Go and Python reject missing report
+   fields and status/exit mismatches. Go callers must use an absolute directory
+   in `PATH` or specify the trusted executable in `Options.Binary`.
 
-## Language Support Strategy
+## Scope
 
-- Universal path: Docker/entrypoint with the Rust CLI (`southpaw check --exec ...`)
-- Rust apps: direct crate use via `crates/southpaw` / `crates/southpaw-core`
-- Python apps: `bindings/python` wrapper (subprocess + JSON)
-- Go apps: `bindings/go` wrapper (subprocess + JSON)
-- Node/Bun + Deno: existing binding scaffolds
+- Checks describe the process at collection time. Southpaw cannot change
+  privileges, enforce a firewall, prove isolation or patch application flaws.
+  A child process can change posture after the check.
+- Filesystem checks inspect [Linux mount information](https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html).
+  The allowlist covers writable mount points and their descendants, excluding
+  selected kernel pseudo-filesystems. Use absolute paths without `..` or `.`.
+  Root is controlled separately. Listing `/` allows all other writable mounts.
+  Read-only control socket mounts are still flagged. A mount flag says
+  nothing about individual file permissions or sockets inside a directory.
+- Seccomp checks the process mode, not filter contents. `require_lsm` looks
+  for a named enforcing AppArmor profile or a recognizable SELinux process
+  context with global enforcement. It excludes known unconfined labels.
+  These are signals, not verification of profile quality or per-domain
+  enforcement. See [Linux LSM interfaces](https://www.kernel.org/doc/html/latest/userspace-api/lsm.html)
+  and [Docker AppArmor](https://docs.docker.com/engine/security/apparmor/).
+- `block_metadata` attempts a TCP connection to `169.254.169.254` on the
+  configured port. Success fails the check. Refusal or permission denial
+  passes it. Timeouts and other inconclusive errors are unknown. No HTTP
+  request is sent. A nonempty `allowed_egress_hosts` is unsupported and emits
+  `network.egress_validation_todo` as a failure even when the probe is off.
 
-## Project layout
+## Integrations
 
-```text
-crates/southpaw        # Ergonomic Rust wrapper crate
-crates/southpaw-core   # Rust core checks + policy engine (MVP)
-crates/southpaw-cli    # `southpaw check`
-bindings/python              # Python wrapper package (CLI adapter)
-bindings/go                  # Go wrapper module (CLI adapter)
-bindings/node                # Node/Bun JS wrapper + N-API crate skeleton
-bindings/deno                # Deno TS wrapper + WASM crate skeleton
-examples/southpaw.yaml        # Base example policy
-examples/policies            # Build/runtime presets for Python, Go, Rust
-examples/docker              # Docker entrypoint patterns for Python, Go, Rust
-examples/languages           # Tiny runnable demos per target language
-```
+Use [Docker entrypoints](examples/docker/README.md) for a language-independent
+gate. Rust applications can call [require_startup_posture](crates/southpaw/src/lib.rs)
+directly. See [Python](bindings/python/README.md), [Go](bindings/go/README.md),
+[Node/Bun](bindings/node/README.md) and [Deno](bindings/deno/README.md) for
+local development. The WASM build has no Linux collector. Use the CLI for Deno
+startup checks.
 
-## Notes
-
-- Linux posture checks are implemented as best-effort probes against `/proc` and related system files.
-- The Deno/WASM path is a scaffold only. A full Deno runtime collector bridge is still TODO.
-- Python and Go bindings currently wrap the CLI (no native/CGO extension yet).
-- Binding build/release pipelines are placeholders and need packaging work (publishing, prebuilds, CI matrix).
+Run `make check test` before submitting changes. See [CONTRIBUTING.md](CONTRIBUTING.md)
+for binding and container tests.

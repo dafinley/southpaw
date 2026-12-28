@@ -1,9 +1,9 @@
 [package]
 name = "southpaw-node-native"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
-rust-version.workspace = true
+rust-version = "1.88"
 repository.workspace = true
 description = "N-API native binding for southpaw"
 
@@ -13,7 +13,7 @@ crate-type = ["cdylib"]
 [dependencies]
 napi = { version = "2", default-features = false, features = ["napi8"] }
 napi-derive = "2"
-southpaw-core = { path = "../../../crates/southpaw-core" }
+southpaw-core.workspace = true
 
 [build-dependencies]
 napi-build = "2"

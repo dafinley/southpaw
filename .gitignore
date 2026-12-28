@@ -18,6 +18,7 @@ node_modules/
 dist/
 coverage/
 *.node
+!examples/languages/node-bun/Dockerfile.node
 
 # Python
 __pycache__/

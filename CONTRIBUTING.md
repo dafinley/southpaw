@@ -1,60 +1,56 @@
-# Contributing
+# Contributing to Southpaw
 
-southpaw is intentionally split into a small Rust core, a CLI, and thin language wrappers. Keep the Rust core as the source of truth for policy and report behavior.
+The Rust core owns policy semantics, Linux checks and report generation.
+Keep wrappers thin and test their handling of malformed reports.
 
-## Setup
+## Setup and tests
 
-Required tools:
+Use Rust stable (1.88+ for the whole workspace) with rustfmt and Clippy,
+Go 1.22+, Python 3.9+ and Make. From the repository root:
 
-- Rust stable with `rustfmt`
-- Go 1.22+
-- Python 3.9+
-
-Useful commands:
-
-```bash
+```sh
 make fmt
-make check
-make test
+make check test
 ```
 
-If Cargo needs to populate its registry cache, run the same command without `--offline` once, then retry the offline command.
+Cargo uses the checked-in lockfile. Once dependencies are cached, set
+`CARGO_NET_OFFLINE=true` to work offline.
 
-## Test Expectations
+| Command | Coverage |
+| --- | --- |
+| `make check` | Rust formatting and Clippy, Go vet/formatting, Python import |
+| `make test` | Rust, Go, Python, real CLI smoke tests |
+| `make test-rust` | Workspace tests including Linux fixtures and CLI integration |
+| `make test-go`, `make test-python` | CLI adapter tests with fake executables |
+| `make smoke-cli` | Real Rust CLI, Python decoder and Go demo in warn mode |
+| `make test-node` | Build local addon and exercise Node.js and Bun |
+| `make test-deno` | Check the WASM target and type-check the Deno 2 wrapper |
+| `make test-docker` | Build the CLI in Docker and verify real Linux startup decisions |
 
-Before sending a change, run the narrowest relevant command and prefer `make test` for behavior changes:
+The last three targets are separate from `make test` and run in CI. Install
+the WASM target with `rustup target add wasm32-unknown-unknown`. Docker tests
+need a Linux engine with seccomp and the usual Docker defaults. The tests
+vary the read-only root and no-new-privileges settings, run as a non-root
+user, drop capabilities and disable container networking. A daemon that
+forces no-new-privileges cannot exercise the negative case.
 
-```bash
-make test-rust
-make test-go
-make test-python
-make smoke-cli
-```
+## Fixtures
 
-Rust collector tests should use fixtures and pure helpers. Do not depend on the contributor machine's actual `/proc`, seccomp, AppArmor, SELinux, or container runtime posture for deterministic tests.
+- Add deterministic collector cases in
+  [linux/tests.rs](crates/southpaw-core/src/checks/linux/tests.rs). Supply
+  process, mount, LSM and network evidence directly. Test positive, negative
+  and unavailable evidence without depending on your host or live endpoints.
+- Start policy documents with `version: "1.0"`. Use tiny fixtures with one
+  relevant control. Include a high failure threshold to prove a required
+  control blocks independently of score. Check `on_unknown` separately.
+- Use [the shared fake CLI](bindings/testdata/fake-southpaw.sh) in a temporary
+  directory for Python and Go tests. Check arguments, status and exit codes:
+  0 pass, 1 warn/degraded, 2 fail. An invalid policy can exit 2 without a
+  report and must be handled as a command error.
+- Use the Docker suite for behavior that needs real Linux controls. Each case
+  supplies its own policy on stdin. Keep the tests independent of host paths,
+  external services and cloud metadata.
 
-Python and Go wrapper tests should use fake `southpaw` executables that print JSON and return the documented exit codes:
-
-- `0`: pass
-- `1`: warn or degraded
-- `2`: fail
-
-## Policy Fixtures
-
-When adding policy fixtures, keep them small and explicit:
-
-- Set unrelated checks to non-enforcing values.
-- Use `allowed_egress_hosts` when a deterministic failure is needed.
-- Use named runtime templates from `examples/policies/` for docs and examples, not for low-level unit tests.
-
-## Public Interfaces
-
-Treat these as compatibility surfaces:
-
-- CLI flags and environment variables in `southpaw check`
-- JSON report fields in `PostureReport`
-- Finding IDs such as `identity.non_root` and `network.egress_validation_todo`
-- Python `check_posture` / `require_posture`
-- Go `Check` / `Require`
-
-Prefer additive changes and include tests for any changed exit code, finding ID, or JSON field.
+Treat CLI flags, environment variables, finding and check IDs, JSON fields,
+exit codes and wrapper entry points as public interfaces. Add tests for any
+contract changes and document migration steps in the README.

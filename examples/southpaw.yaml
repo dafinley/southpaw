@@ -27,4 +27,5 @@ severity:
 
 enforcement:
   mode: fail
+  on_unknown: fail
 

@@ -1,4 +1,5 @@
 import { loadWasmBindings } from "./loader.ts";
+import { parseReport } from "../node/report.js";
 
 export type PostureStatus = "pass" | "warn" | "fail" | "degraded";
 
@@ -13,7 +14,10 @@ export interface Finding {
 
 export interface PostureReport {
   status: PostureStatus;
-  score: number;
+  checks: Record<string, "pass" | "fail" | "unknown">;
+  risk_total: number;
+  warn_threshold: number;
+  fail_threshold: number;
   findings: Finding[];
   identity: Record<string, unknown>;
   filesystem: Record<string, unknown>;
@@ -43,7 +47,7 @@ export async function checkPosture(
     options.formatHint ?? inferFormatHint(options.policyFile ?? undefined),
   );
 
-  return JSON.parse(json) as PostureReport;
+  return parseReport(json) as PostureReport;
 }
 
 function inferFormatHint(policyFile?: string): "yaml" | "json" | undefined {

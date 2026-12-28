@@ -24,6 +24,11 @@ export PATH="$PWD/target/debug:$PATH"
 - `go`: Go wrapper module calling the CLI
 - `rust`: Rust crate linked directly into the app
 
-The Node/Bun and Deno native binding paths are still scaffolds. These demos use the CLI path because it is the stable cross-language integration.
+To try the in-process Node/Bun addon, see [the native binding](../../bindings/node/README.md).
+The Deno WASM wrapper does not collect Linux evidence. Use the CLI for Deno.
 
-On non-Linux machines, local demos may report `warn` because the Linux collector intentionally returns `runtime.platform_unsupported`. The Docker demos are the better approximation of the production container behavior.
+Demo policies require a non-root user, allow all writable mounts, disable
+metadata probing and set `on_unknown: warn`. Unsupported platforms report
+`warn`. On Linux, running as root should block startup. These policies are
+for demonstrations only. Start from a [runtime preset](../policies/README.md)
+for deployment.

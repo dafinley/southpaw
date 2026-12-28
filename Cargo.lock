@@ -278,14 +278,14 @@ dependencies = [
 
 [[package]]
 name = "southpaw"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "southpaw-core",
 ]
 
 [[package]]
 name = "southpaw-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "southpaw-core",
@@ -293,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "southpaw-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -302,16 +302,15 @@ dependencies = [
 
 [[package]]
 name = "southpaw-deno-wasm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
- "serde_json",
  "southpaw-core",
  "wasm-bindgen",
 ]
 
 [[package]]
 name = "southpaw-node-native"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "napi",
  "napi-build",

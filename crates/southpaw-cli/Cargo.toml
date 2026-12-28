@@ -1,6 +1,6 @@
 [package]
 name = "southpaw-cli"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -12,5 +12,5 @@ name = "southpaw"
 path = "src/main.rs"
 
 [dependencies]
-southpaw-core = { path = "../southpaw-core" }
+southpaw-core.workspace = true
 serde_json.workspace = true

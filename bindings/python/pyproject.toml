@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "southpaw"
-version = "0.1.0"
+version = "0.2.0"
 description = "Python wrapper for the southpaw CLI"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -18,8 +18,8 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/your-org/southpaw"
-Repository = "https://github.com/your-org/southpaw"
+Homepage = "https://github.com/dafinley/southpaw"
+Repository = "https://github.com/dafinley/southpaw"
 
 [tool.hatch.build.targets.wheel]
 packages = ["southpaw"]

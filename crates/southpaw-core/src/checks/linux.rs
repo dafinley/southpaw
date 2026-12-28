@@ -1,16 +1,21 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
+use std::{fs, io};
+
+#[cfg(target_os = "linux")]
 use std::{
-    collections::{BTreeMap, HashSet},
-    fs,
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream},
     time::Duration,
 };
 
 use crate::{
     policy::Policy,
-    report::{FindingSection, FindingSeverity, PostureReport},
-    Result,
+    report::{
+        Finding,
+        FindingSection::{Filesystem, Identity, Network, Runtime, Sandbox},
+        FindingSeverity::{Fail, Warn},
+        PostureReport, SandboxReport,
+    },
 };
 
 #[derive(Debug, Default)]
@@ -27,364 +32,498 @@ struct ProcStatusSnapshot {
 #[derive(Debug, Clone)]
 struct MountInfo {
     mount_point: String,
-    mount_options: String,
+    root: String,
+    writable: bool,
     fs_type: String,
     source: String,
 }
 
-pub fn collect(policy: &Policy) -> Result<PostureReport> {
-    let mut report = PostureReport::empty();
-
-    let proc_status = match read_proc_status() {
-        Ok(status) => Some(status),
-        Err(err) => {
-            let mut details = BTreeMap::new();
-            details.insert("error".to_string(), err.to_string());
-            report.add_finding_with_details(
-                "runtime.proc_status_unavailable",
-                FindingSection::Runtime,
-                "Unable to read /proc/self/status; some checks were skipped",
-                FindingSeverity::Warn,
-                3,
-                details,
-            );
-            None
-        }
-    };
-
-    apply_identity(policy, proc_status.as_ref(), &mut report);
-    apply_filesystem(policy, &mut report);
-    apply_sandbox(policy, proc_status.as_ref(), &mut report);
-    apply_network(policy, &mut report);
-
-    report.evaluate_against(policy);
-    Ok(report)
+#[derive(Default)]
+struct MountTable {
+    entries: Vec<MountInfo>,
+    complete: bool,
 }
 
-fn apply_identity(
-    policy: &Policy,
-    status: Option<&ProcStatusSnapshot>,
-    report: &mut PostureReport,
-) {
-    let Some(status) = status else {
-        return;
-    };
+impl MountTable {
+    // An incomplete table can still prove a violation, never a pass.
+    fn allows(&self, violation: bool) -> Option<bool> {
+        (violation || self.complete).then_some(!violation)
+    }
+}
 
+#[derive(Default)]
+pub(super) struct Evidence {
+    status: Option<ProcStatusSnapshot>,
+    mounts: MountTable,
+    lsm: LsmEvidence,
+    metadata_probe: Option<io::Result<()>>,
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn collect(policy: &Policy) -> PostureReport {
+    let status = fs::read_to_string("/proc/self/status").ok();
+    let evidence = Evidence {
+        status: status.as_deref().map(parse_proc_status),
+        mounts: fs::read("/proc/self/mountinfo")
+            .map(parse_mountinfo)
+            .unwrap_or_default(),
+        lsm: LsmEvidence::read(),
+        metadata_probe: policy.network.block_metadata.then(|| {
+            let timeout = Duration::from_millis(policy.network.metadata_probe_timeout_ms);
+            let addr = SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+                policy.network.metadata_probe_port,
+            );
+            TcpStream::connect_timeout(&addr, timeout).map(drop)
+        }),
+    };
+    evaluate(policy, Some(evidence))
+}
+
+pub(super) fn evaluate(policy: &Policy, evidence: Option<Evidence>) -> PostureReport {
+    let mut report = PostureReport::empty();
+    let supported = evidence.is_some();
+    if !supported {
+        report.record(
+            policy,
+            None,
+            Finding::new(
+                "runtime.platform_unsupported",
+                Runtime,
+                "The runtime collector requires Linux",
+                Fail,
+                0,
+            ),
+        );
+    }
+    let evidence = evidence.unwrap_or_default();
+    if supported && evidence.status.is_none() {
+        report.record(
+            policy,
+            None,
+            Finding::new(
+                "runtime.proc_status_unavailable",
+                Runtime,
+                "Unable to read /proc/self/status",
+                Warn,
+                0,
+            ),
+        );
+    }
+    let status = evidence.status.unwrap_or_default();
+    apply_identity(policy, &status, &mut report);
+    apply_filesystem(policy, &evidence.mounts, &mut report);
+    apply_sandbox(policy, &status, evidence.lsm, &mut report);
+    apply_network(policy, evidence.metadata_probe, &mut report);
+    report.evaluate_against(policy);
+    report
+}
+
+fn apply_identity(policy: &Policy, status: &ProcStatusSnapshot, report: &mut PostureReport) {
     report.identity.uid = status.uid;
     report.identity.effective_uid = status.euid;
     report.identity.gid = status.gid;
     report.identity.effective_gid = status.egid;
     report.identity.is_root = status.euid == Some(0);
-    report.identity.setuid_mismatch = status
+
+    if policy.identity.require_non_root {
+        report.record(
+            policy,
+            status.euid.map(|uid| uid != 0),
+            Finding::new(
+                "identity.non_root",
+                Identity,
+                "Process is running as root (effective UID 0)",
+                Fail,
+                10,
+            ),
+        );
+    }
+    let allowed = &policy.identity.allowed_uids;
+    if !allowed.is_empty() {
+        let mut finding = Finding::new(
+            "identity.allowed_uids",
+            Identity,
+            "Effective UID is not in policy allowlist",
+            Fail,
+            9,
+        );
+        if let Some(uid) = status.euid {
+            finding
+                .details
+                .insert("effective_uid".into(), uid.to_string());
+            finding.details.insert(
+                "allowed_uids".into(),
+                allowed
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
+        }
+        report.record(
+            policy,
+            status.euid.map(|uid| allowed.contains(&uid)),
+            finding,
+        );
+    }
+
+    let uid_match = status
         .uid
         .zip(status.euid)
-        .map(|(a, b)| a != b)
-        .unwrap_or(false);
-    report.identity.setgid_mismatch = status
+        .map(|(real, effective)| real == effective);
+    let gid_match = status
         .gid
         .zip(status.egid)
-        .map(|(a, b)| a != b)
-        .unwrap_or(false);
+        .map(|(real, effective)| real == effective);
+    report.identity.setuid_mismatch = uid_match == Some(false);
+    report.identity.setgid_mismatch = gid_match == Some(false);
+    report.record(
+        policy,
+        uid_match,
+        Finding::new(
+            "identity.setuid_mismatch",
+            Identity,
+            "Real UID and effective UID differ (setuid or privilege transition)",
+            Warn,
+            4,
+        ),
+    );
+    report.record(
+        policy,
+        gid_match,
+        Finding::new(
+            "identity.setgid_mismatch",
+            Identity,
+            "Real GID and effective GID differ (setgid or privilege transition)",
+            Warn,
+            4,
+        ),
+    );
 
+    let mut caps = Finding::new(
+        "identity.capabilities_present",
+        Identity,
+        "Process has effective Linux capabilities",
+        Warn,
+        5,
+    );
     if let Some(mask) = status.cap_eff {
         report.identity.effective_caps = decode_capabilities(mask);
-    }
-
-    if policy.identity.require_non_root && report.identity.is_root {
-        report.add_finding(
-            "identity.non_root",
-            FindingSection::Identity,
-            "Process is running as root (effective UID 0)",
-            FindingSeverity::Fail,
-            10,
+        caps.details.insert(
+            "capabilities".into(),
+            report.identity.effective_caps.join(","),
         );
     }
-
-    if !policy.identity.allowed_uids.is_empty() {
-        match status.euid {
-            Some(uid) if !policy.identity.allowed_uids.contains(&uid) => {
-                let mut details = BTreeMap::new();
-                details.insert("effective_uid".to_string(), uid.to_string());
-                details.insert(
-                    "allowed_uids".to_string(),
-                    policy
-                        .identity
-                        .allowed_uids
-                        .iter()
-                        .map(u32::to_string)
-                        .collect::<Vec<_>>()
-                        .join(","),
-                );
-                report.add_finding_with_details(
-                    "identity.allowed_uids",
-                    FindingSection::Identity,
-                    "Effective UID is not in policy allowlist",
-                    FindingSeverity::Fail,
-                    9,
-                    details,
-                );
-            }
-            None => {
-                report.add_finding(
-                    "identity.allowed_uids_unknown",
-                    FindingSection::Identity,
-                    "Unable to determine effective UID for allowlist enforcement",
-                    FindingSeverity::Warn,
-                    3,
-                );
-            }
-            _ => {}
-        }
-    }
-
-    if report.identity.setuid_mismatch {
-        report.add_finding(
-            "identity.setuid_mismatch",
-            FindingSection::Identity,
-            "Real UID and effective UID differ (setuid or privilege transition)",
-            FindingSeverity::Warn,
-            4,
-        );
-    }
-
-    if report.identity.setgid_mismatch {
-        report.add_finding(
-            "identity.setgid_mismatch",
-            FindingSection::Identity,
-            "Real GID and effective GID differ (setgid or privilege transition)",
-            FindingSeverity::Warn,
-            4,
-        );
-    }
-
-    if status.cap_eff.unwrap_or(0) != 0 {
-        let cap_list = if report.identity.effective_caps.is_empty() {
-            "unknown".to_string()
-        } else {
-            report.identity.effective_caps.join(",")
-        };
-        let mut details = BTreeMap::new();
-        details.insert("capabilities".to_string(), cap_list);
-        report.add_finding_with_details(
-            "identity.capabilities_present",
-            FindingSection::Identity,
-            "Process has effective Linux capabilities; review least-privilege settings",
-            FindingSeverity::Warn,
-            5,
-            details,
-        );
-    }
+    report.record(policy, status.cap_eff.map(|mask| mask == 0), caps);
 }
 
-fn apply_filesystem(policy: &Policy, report: &mut PostureReport) {
-    let mountinfo = match fs::read_to_string("/proc/self/mountinfo") {
-        Ok(v) => v,
-        Err(err) => {
-            let mut details = BTreeMap::new();
-            details.insert("error".to_string(), err.to_string());
-            report.add_finding_with_details(
+fn apply_filesystem(policy: &Policy, mounts: &MountTable, report: &mut PostureReport) {
+    let mut disallowed = Vec::new();
+    let mut root_writable = None;
+    let markers = ["docker.sock", "containerd.sock", "podman.sock", "crio.sock"];
+    if !mounts.complete {
+        report.record(
+            policy,
+            None,
+            Finding::new(
                 "filesystem.mountinfo_unavailable",
-                FindingSection::Filesystem,
-                "Unable to read /proc/self/mountinfo; filesystem scope checks skipped",
-                FindingSeverity::Warn,
-                3,
-                details,
-            );
-            return;
-        }
-    };
-
-    let mounts = parse_mountinfo(&mountinfo);
-    evaluate_filesystem_mounts(policy, &mounts, report);
-}
-
-fn evaluate_filesystem_mounts(policy: &Policy, mounts: &[MountInfo], report: &mut PostureReport) {
-    let suspicious_socket_markers = ["docker.sock", "containerd.sock", "podman.sock", "crio.sock"];
-    let ignored_fs_types: HashSet<&str> = [
-        "proc",
-        "sysfs",
-        "cgroup",
-        "cgroup2",
-        "mqueue",
-        "devpts",
-        "securityfs",
-        "tracefs",
-        "configfs",
-        "pstore",
-        "autofs",
-        "overlay",
-    ]
-    .into_iter()
-    .collect();
-
-    let mut disallowed_writable = Vec::new();
-    let mut suspicious_mounts = Vec::new();
-
-    for mount in mounts {
-        let mount_descriptor = format!("{} ({})", mount.mount_point, mount.source);
-        if suspicious_socket_markers
-            .iter()
-            .any(|marker| mount.mount_point.contains(marker) || mount.source.contains(marker))
-        {
-            suspicious_mounts.push(mount_descriptor);
+                Filesystem,
+                "Unable to read or parse /proc/self/mountinfo",
+                Fail,
+                0,
+            ),
+        );
+    }
+    for mount in &mounts.entries {
+        if markers.iter().any(|name| {
+            [&mount.mount_point, &mount.root, &mount.source]
+                .iter()
+                .any(|path| path.rsplit('/').next() == Some(*name))
+        }) {
+            report
+                .filesystem
+                .suspicious_mounts
+                .push(format!("{} ({})", mount.mount_point, mount.source));
         }
 
-        if !is_writable_mount(&mount.mount_options) {
+        if mount.mount_point == "/" {
+            root_writable = Some(root_writable.unwrap_or(false) || mount.writable);
+        }
+        if !mount.writable {
             continue;
         }
-
         report
             .filesystem
             .writable_paths
             .push(mount.mount_point.clone());
-
-        if mount.mount_point == "/" {
-            report.filesystem.root_is_writable = true;
-        }
-
-        let ignored = ignored_fs_types.contains(mount.fs_type.as_str());
-        if !ignored
-            && !path_allowed_by_policy(
-                &mount.mount_point,
-                &policy.filesystem.allowed_writable_paths,
+        // The root mount has a separate requirement. Skip kernel pseudo-filesystems.
+        if mount.mount_point == "/"
+            || matches!(
+                mount.fs_type.as_str(),
+                "proc"
+                    | "sysfs"
+                    | "cgroup"
+                    | "cgroup2"
+                    | "mqueue"
+                    | "devpts"
+                    | "securityfs"
+                    | "tracefs"
+                    | "configfs"
+                    | "pstore"
+                    | "autofs"
             )
         {
-            disallowed_writable.push(format!("{} [{}]", mount.mount_point, mount.fs_type));
+            continue;
+        }
+        if !path_allowed_by_policy(
+            &mount.mount_point,
+            &policy.filesystem.allowed_writable_paths,
+        ) {
+            disallowed.push(format!("{} [{}]", mount.mount_point, mount.fs_type));
         }
     }
 
-    report.filesystem.suspicious_mounts = suspicious_mounts.clone();
-
-    if policy.filesystem.deny_writable_root && report.filesystem.root_is_writable {
-        report.add_finding(
-            "filesystem.root_writable",
-            FindingSection::Filesystem,
-            "Root filesystem mount (/) is writable",
-            FindingSeverity::Fail,
-            10,
+    report.filesystem.root_is_writable = root_writable == Some(true);
+    if policy.filesystem.deny_writable_root {
+        report.record(
+            policy,
+            root_writable.and_then(|rw| mounts.allows(rw)),
+            Finding::new(
+                "filesystem.root_writable",
+                Filesystem,
+                "Root filesystem mount (/) is writable",
+                Fail,
+                10,
+            ),
         );
     }
-
-    if !disallowed_writable.is_empty() {
-        let mut details = BTreeMap::new();
-        details.insert("paths".to_string(), disallowed_writable.join(", "));
-        report.add_finding_with_details(
-            "filesystem.disallowed_writable_mounts",
-            FindingSection::Filesystem,
-            "Writable mounts exist outside the policy allowlist",
-            FindingSeverity::Warn,
-            5,
-            details,
+    let mut writable = Finding::new(
+        "filesystem.disallowed_writable_mounts",
+        Filesystem,
+        "Writable mounts exist outside the policy allowlist",
+        Fail,
+        5,
+    );
+    if !disallowed.is_empty() {
+        writable
+            .details
+            .insert("paths".into(), disallowed.join(", "));
+    }
+    report.record(policy, mounts.allows(!disallowed.is_empty()), writable);
+    let mut sockets = Finding::new(
+        "filesystem.suspicious_host_mount",
+        Filesystem,
+        "Potential host-control socket mount detected",
+        Fail,
+        9,
+    );
+    if !report.filesystem.suspicious_mounts.is_empty() {
+        sockets.details.insert(
+            "mounts".into(),
+            report.filesystem.suspicious_mounts.join(", "),
         );
     }
+    report.record(
+        policy,
+        mounts.allows(!report.filesystem.suspicious_mounts.is_empty()),
+        sockets,
+    );
+}
 
-    if !suspicious_mounts.is_empty() {
-        let mut details = BTreeMap::new();
-        details.insert("mounts".to_string(), suspicious_mounts.join(", "));
-        report.add_finding_with_details(
-            "filesystem.suspicious_host_mount",
-            FindingSection::Filesystem,
-            "Potential host-control socket mount detected (e.g. docker socket)",
-            FindingSeverity::Fail,
-            9,
-            details,
-        );
+#[derive(Default)]
+struct LsmEvidence {
+    apparmor_enabled: Option<bool>,
+    apparmor_profile: Option<String>,
+    selinux_enforcing: Option<bool>,
+    current: Option<String>,
+}
+
+impl LsmEvidence {
+    fn read() -> Self {
+        Self {
+            apparmor_enabled: read_trimmed("/sys/module/apparmor/parameters/enabled").and_then(
+                |v| match v.as_str() {
+                    "Y" | "y" | "1" => Some(true),
+                    "N" | "n" | "0" => Some(false),
+                    _ => None,
+                },
+            ),
+            apparmor_profile: read_trimmed("/proc/self/attr/apparmor/current"),
+            selinux_enforcing: read_trimmed("/sys/fs/selinux/enforce").and_then(|v| {
+                match v.as_str() {
+                    "1" => Some(true),
+                    "0" => Some(false),
+                    _ => None,
+                }
+            }),
+            current: read_trimmed("/proc/self/attr/current"),
+        }
     }
 }
 
-fn apply_sandbox(policy: &Policy, status: Option<&ProcStatusSnapshot>, report: &mut PostureReport) {
-    if let Some(status) = status {
-        report.sandbox.seccomp_mode = status.seccomp;
-        report.sandbox.no_new_privs = status.no_new_privs;
+fn apparmor_enforcing(profile: &str) -> Option<bool> {
+    if profile == "unconfined" {
+        return Some(false);
+    }
+    let (name, mode) = profile.strip_suffix(')')?.rsplit_once(" (")?;
+    if name.trim().is_empty() || name == "unconfined" {
+        return Some(false);
+    }
+    match mode {
+        "enforce" => Some(true),
+        "complain" | "unconfined" | "prompt" => Some(false),
+        _ => None,
+    }
+}
 
-        if policy.sandbox.require_seccomp && status.seccomp.unwrap_or(0) == 0 {
-            report.add_finding(
-                "sandbox.seccomp_required",
-                FindingSection::Sandbox,
-                "Seccomp is not enabled for this process",
-                FindingSeverity::Fail,
-                10,
-            );
-        }
-
-        if policy.sandbox.require_no_new_privs && status.no_new_privs != Some(true) {
-            report.add_finding(
-                "sandbox.no_new_privs_required",
-                FindingSection::Sandbox,
-                "no_new_privs is not set for this process",
-                FindingSeverity::Warn,
-                4,
-            );
+fn selinux_domain(context: &str) -> Option<&str> {
+    let mut parts = context.splitn(4, ':');
+    let mut domain = "";
+    for _ in 0..3 {
+        domain = parts.next()?;
+        if domain.is_empty()
+            || !domain
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        {
+            return None;
         }
     }
+    Some(domain)
+}
 
-    report.sandbox.apparmor_enabled = read_apparmor_enabled();
-    report.sandbox.apparmor_profile = read_apparmor_profile();
-    report.sandbox.selinux_enforcing = read_selinux_enforcing();
+fn assess_lsm(evidence: LsmEvidence, sandbox: &mut SandboxReport) -> Option<bool> {
+    sandbox.apparmor_enabled = evidence.apparmor_enabled;
+    sandbox.selinux_enforcing = evidence.selinux_enforcing;
+    // attr/current is shared by several LSMs. Only use recognizable legacy labels.
+    sandbox.apparmor_profile = evidence.apparmor_profile.or_else(|| {
+        evidence
+            .current
+            .clone()
+            .filter(|v| apparmor_enforcing(v).is_some())
+    });
+    sandbox.selinux_context = evidence
+        .current
+        .filter(|v| apparmor_enforcing(v).is_none() && selinux_domain(v).is_some());
 
-    let apparmor_enforced = report
-        .sandbox
+    let aa = sandbox
         .apparmor_profile
         .as_deref()
-        .map(|v| !v.is_empty() && v != "unconfined")
-        .unwrap_or(false);
-    let selinux_enforced = report.sandbox.selinux_enforcing == Some(true);
+        .and_then(apparmor_enforcing);
+    let domain = sandbox.selinux_context.as_deref().and_then(selinux_domain);
+    let se = match (sandbox.selinux_enforcing, domain) {
+        (Some(false), _) | (_, Some("unconfined_t" | "unconfined_service_t")) => Some(false),
+        (Some(true), Some(_)) => Some(true),
+        _ => None,
+    };
+    match (aa, se) {
+        (Some(true), _) if sandbox.apparmor_enabled != Some(false) => Some(true),
+        (_, Some(true)) => Some(true),
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        _ => None,
+    }
+}
 
-    if policy.sandbox.require_lsm && !(apparmor_enforced || selinux_enforced) {
-        report.add_finding(
-            "sandbox.lsm_required",
-            FindingSection::Sandbox,
-            "No enforcing AppArmor or SELinux profile detected",
-            FindingSeverity::Fail,
-            8,
+fn apply_sandbox(
+    policy: &Policy,
+    status: &ProcStatusSnapshot,
+    lsm: LsmEvidence,
+    report: &mut PostureReport,
+) {
+    report.sandbox.seccomp_mode = status.seccomp;
+    report.sandbox.no_new_privs = status.no_new_privs;
+    if policy.sandbox.require_seccomp {
+        let enabled = match status.seccomp {
+            Some(0) => Some(false),
+            Some(1 | 2) => Some(true),
+            _ => None,
+        };
+        report.record(
+            policy,
+            enabled,
+            Finding::new(
+                "sandbox.seccomp_required",
+                Sandbox,
+                "Seccomp is disabled for this process",
+                Fail,
+                10,
+            ),
+        );
+    }
+    if policy.sandbox.require_no_new_privs {
+        report.record(
+            policy,
+            status.no_new_privs,
+            Finding::new(
+                "sandbox.no_new_privs_required",
+                Sandbox,
+                "no_new_privs is not set for this process",
+                Fail,
+                4,
+            ),
+        );
+    }
+    let enforced = assess_lsm(lsm, &mut report.sandbox);
+    if policy.sandbox.require_lsm {
+        report.record(
+            policy,
+            enforced,
+            Finding::new(
+                "sandbox.lsm_required",
+                Sandbox,
+                "No enforcing AppArmor profile or SELinux domain detected",
+                Fail,
+                8,
+            ),
         );
     }
 }
 
-fn apply_network(policy: &Policy, report: &mut PostureReport) {
+fn apply_network(policy: &Policy, probe: Option<io::Result<()>>, report: &mut PostureReport) {
     if !policy.network.allowed_egress_hosts.is_empty() {
-        report.add_finding(
-            "network.egress_validation_todo",
-            FindingSection::Network,
-            "allowed_egress_hosts is configured but egress validation is NOT YET IMPLEMENTED — \
-             this policy is not being enforced",
-            FindingSeverity::Fail,
-            10,
+        report.record(
+            policy,
+            Some(false),
+            Finding::new(
+                "network.egress_validation_todo",
+                Network,
+                "allowed_egress_hosts is unsupported and cannot be enforced",
+                Fail,
+                10,
+            ),
         );
     }
-
     if !policy.network.block_metadata {
         return;
     }
 
-    report.network.metadata_probe_attempted = true;
-
-    let timeout = Duration::from_millis(policy.network.metadata_probe_timeout_ms.max(1));
-    let addr = SocketAddr::new(
-        IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
-        policy.network.metadata_probe_port,
+    report.network.metadata_probe_attempted = probe.is_some();
+    let mut finding = Finding::new(
+        "network.metadata_reachable",
+        Network,
+        "Cloud metadata endpoint appears reachable from this process",
+        Fail,
+        9,
     );
-
-    match TcpStream::connect_timeout(&addr, timeout) {
-        Ok(_) => {
-            report.network.metadata_reachable = Some(true);
-            report.add_finding(
-                "network.metadata_reachable",
-                FindingSection::Network,
-                "Cloud metadata endpoint appears reachable from the process",
-                FindingSeverity::Fail,
-                9,
-            );
+    let reachable = match probe {
+        Some(Ok(())) => Some(true),
+        Some(Err(err))
+            if matches!(
+                err.kind(),
+                io::ErrorKind::ConnectionRefused | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            Some(false)
         }
-        Err(_) => {
-            report.network.metadata_reachable = Some(false);
+        Some(Err(err)) => {
+            finding.details.insert("error".into(), err.to_string());
+            None
         }
-    }
-}
-
-fn read_proc_status() -> std::io::Result<ProcStatusSnapshot> {
-    let content = fs::read_to_string("/proc/self/status")?;
-    Ok(parse_proc_status(&content))
+        None => None,
+    };
+    report.network.metadata_reachable = reachable;
+    report.record(policy, reachable.map(|v| !v), finding);
 }
 
 fn parse_proc_status(content: &str) -> ProcStatusSnapshot {
@@ -392,13 +531,9 @@ fn parse_proc_status(content: &str) -> ProcStatusSnapshot {
 
     for line in content.lines() {
         if let Some(value) = line.strip_prefix("Uid:") {
-            let nums = parse_u32_fields(value);
-            out.uid = nums.get(0).copied();
-            out.euid = nums.get(1).copied();
+            (out.uid, out.euid) = parse_ids(value);
         } else if let Some(value) = line.strip_prefix("Gid:") {
-            let nums = parse_u32_fields(value);
-            out.gid = nums.get(0).copied();
-            out.egid = nums.get(1).copied();
+            (out.gid, out.egid) = parse_ids(value);
         } else if let Some(value) = line.strip_prefix("Seccomp:") {
             out.seccomp = value.trim().parse::<u8>().ok();
         } else if let Some(value) = line.strip_prefix("NoNewPrivs:") {
@@ -415,109 +550,75 @@ fn parse_proc_status(content: &str) -> ProcStatusSnapshot {
     out
 }
 
-fn parse_u32_fields(input: &str) -> Vec<u32> {
-    input
-        .split_whitespace()
-        .filter_map(|part| part.parse::<u32>().ok())
-        .collect()
+fn parse_ids(value: &str) -> (Option<u32>, Option<u32>) {
+    let mut ids = value.split_whitespace().map(|n| n.parse().ok());
+    (ids.next().flatten(), ids.next().flatten())
 }
 
-fn parse_mountinfo(input: &str) -> Vec<MountInfo> {
-    input
-        .lines()
-        .filter_map(|line| {
-            let (left, right) = line.split_once(" - ")?;
-            let left_parts: Vec<&str> = left.split_whitespace().collect();
-            if left_parts.len() < 6 {
-                return None;
-            }
-            let right_parts: Vec<&str> = right.split_whitespace().collect();
-            let fs_type = right_parts.get(0).copied().unwrap_or_default().to_string();
-            let source = right_parts.get(1).copied().unwrap_or_default().to_string();
-            Some(MountInfo {
-                mount_point: decode_mount_field(left_parts[4]),
-                mount_options: left_parts[5].to_string(),
-                fs_type,
-                source: decode_mount_field(&source),
-            })
-        })
-        .collect()
-}
-
-fn decode_mount_field(input: &str) -> String {
-    // mountinfo escapes spaces and a few characters as octal (e.g. \040)
-    let mut out = String::with_capacity(input.len());
-    let bytes = input.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 3 < bytes.len() {
-            let oct = &input[i + 1..i + 4];
-            if let Ok(v) = u8::from_str_radix(oct, 8) {
-                out.push(v as char);
-                i += 4;
-                continue;
-            }
+fn parse_mountinfo(input: impl AsRef<[u8]>) -> MountTable {
+    let mut table = MountTable {
+        entries: Vec::new(),
+        complete: true,
+    };
+    for line in input.as_ref().split(|&byte| byte == b'\n') {
+        if line.is_empty() {
+            continue;
         }
-        out.push(bytes[i] as char);
-        i += 1;
+        match std::str::from_utf8(line).ok().and_then(parse_mount) {
+            Some(mount) => table.entries.push(mount),
+            None => table.complete = false,
+        }
     }
-    out
+    table.complete &= !table.entries.is_empty();
+    table
 }
 
-fn is_writable_mount(mount_options: &str) -> bool {
-    let has_ro = mount_options.split(',').any(|opt| opt == "ro");
-    let has_rw = mount_options.split(',').any(|opt| opt == "rw");
-    has_rw && !has_ro
-}
-
-fn path_allowed_by_policy(path: &str, allowed_paths: &[String]) -> bool {
-    if allowed_paths.is_empty() {
-        return false;
+fn parse_mount(line: &str) -> Option<MountInfo> {
+    let (left, right) = line.split_once(" - ")?;
+    let mut left = left.split_ascii_whitespace().skip(3);
+    let root = decode_mount_field(left.next()?);
+    let mount_point = decode_mount_field(left.next()?);
+    let rw = is_writable_mount(left.next()?)?;
+    let mut right = right.split_ascii_whitespace();
+    let fs_type = right.next()?.to_string();
+    let source = decode_mount_field(right.next()?);
+    let super_rw = is_writable_mount(right.next()?)?;
+    if !root.starts_with('/') || !mount_point.starts_with('/') {
+        return None;
     }
-    allowed_paths
-        .iter()
-        .any(|allowed| path_is_within(path, allowed))
-}
-
-fn path_is_within(path: &str, base: &str) -> bool {
-    let norm_path = normalize_pathish(path);
-    let norm_base = normalize_pathish(base);
-    if norm_base == "/" {
-        return true;
-    }
-    norm_path == norm_base
-        || (norm_path.starts_with(&norm_base)
-            && norm_path
-                .as_bytes()
-                .get(norm_base.len())
-                .map(|b| *b == b'/')
-                .unwrap_or(false))
-}
-
-fn normalize_pathish(path: &str) -> String {
-    if path == "/" {
-        return "/".to_string();
-    }
-    path.trim_end_matches('/').to_string()
-}
-
-fn read_trimmed(path: &str) -> Option<String> {
-    fs::read_to_string(path).ok().map(|v| v.trim().to_string())
-}
-
-fn read_apparmor_enabled() -> Option<bool> {
-    read_trimmed("/sys/module/apparmor/parameters/enabled").map(|v| {
-        let first = v.as_bytes().first().copied().unwrap_or_default();
-        first == b'Y' || first == b'y'
+    Some(MountInfo {
+        root,
+        mount_point,
+        writable: rw && super_rw,
+        fs_type,
+        source,
     })
 }
 
-fn read_apparmor_profile() -> Option<String> {
-    read_trimmed("/proc/self/attr/current")
+fn decode_mount_field(input: &str) -> String {
+    input
+        .replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
 }
 
-fn read_selinux_enforcing() -> Option<bool> {
-    read_trimmed("/sys/fs/selinux/enforce").map(|v| v == "1")
+fn is_writable_mount(options: &str) -> Option<bool> {
+    let ro = options.split(',').any(|opt| opt == "ro");
+    let rw = options.split(',').any(|opt| opt == "rw");
+    (ro != rw).then_some(rw)
+}
+
+fn path_allowed_by_policy(path: &str, allowed_paths: &[String]) -> bool {
+    allowed_paths
+        .iter()
+        .any(|base| std::path::Path::new(path).starts_with(base))
+}
+
+fn read_trimmed(path: &str) -> Option<String> {
+    fs::read_to_string(path)
+        .ok()
+        .map(|v| v.trim_end_matches(['\0', '\n']).trim().to_string())
 }
 
 fn decode_capabilities(mask: u64) -> Vec<String> {
@@ -565,142 +666,15 @@ fn decode_capabilities(mask: u64) -> Vec<String> {
         "CAP_CHECKPOINT_RESTORE",
     ];
 
-    CAP_NAMES
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, name)| {
-            if (mask & (1u64 << idx)) != 0 {
-                Some((*name).to_string())
-            } else {
-                None
-            }
+    (0..64)
+        .filter(|i| mask & (1u64 << i) != 0)
+        .map(|i| {
+            CAP_NAMES
+                .get(i)
+                .map_or_else(|| format!("CAP_{i}"), |name| (*name).to_string())
         })
         .collect()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn policy_from_yaml(input: &str) -> Policy {
-        Policy::from_str(input, Some("yaml")).expect("policy parses")
-    }
-
-    fn finding_ids(report: &PostureReport) -> Vec<&str> {
-        report.findings.iter().map(|f| f.id.as_str()).collect()
-    }
-
-    #[test]
-    fn parses_proc_status_identity_sandbox_and_caps() {
-        let snapshot = parse_proc_status(
-            r#"
-Name: posture
-Uid:	1000	1001	1000	1000
-Gid:	2000	2001	2000	2000
-CapEff:	0000000000000400
-NoNewPrivs:	1
-Seccomp:	2
-"#,
-        );
-
-        assert_eq!(snapshot.uid, Some(1000));
-        assert_eq!(snapshot.euid, Some(1001));
-        assert_eq!(snapshot.gid, Some(2000));
-        assert_eq!(snapshot.egid, Some(2001));
-        assert_eq!(snapshot.cap_eff, Some(0x400));
-        assert_eq!(snapshot.no_new_privs, Some(true));
-        assert_eq!(snapshot.seccomp, Some(2));
-        assert_eq!(
-            decode_capabilities(snapshot.cap_eff.unwrap()),
-            vec!["CAP_NET_BIND_SERVICE".to_string()]
-        );
-    }
-
-    #[test]
-    fn mountinfo_decodes_escaped_paths_and_writable_state() {
-        let mounts = parse_mountinfo(
-            "36 25 0:32 / /tmp/my\\040cache rw,relatime - tmpfs tmpfs rw,size=1024k\n",
-        );
-
-        assert_eq!(mounts.len(), 1);
-        assert_eq!(mounts[0].mount_point, "/tmp/my cache");
-        assert_eq!(mounts[0].fs_type, "tmpfs");
-        assert!(is_writable_mount(&mounts[0].mount_options));
-    }
-
-    #[test]
-    fn path_allowlist_respects_boundaries() {
-        let allowed = vec!["/tmp".to_string()];
-
-        assert!(path_allowed_by_policy("/tmp", &allowed));
-        assert!(path_allowed_by_policy("/tmp/cache", &allowed));
-        assert!(!path_allowed_by_policy("/tmpx", &allowed));
-    }
-
-    #[test]
-    fn filesystem_flags_writable_root_and_disallowed_mounts() {
-        let policy = policy_from_yaml(
-            r#"
-filesystem:
-  allowed_writable_paths:
-    - /tmp
-  deny_writable_root: true
-"#,
-        );
-        let mounts = parse_mountinfo(
-            "1 0 8:1 / / rw,relatime - ext4 /dev/root rw\n\
-             2 1 0:32 / /tmp rw,relatime - tmpfs tmpfs rw\n\
-             3 1 0:33 / /var/lib/app rw,relatime - tmpfs tmpfs rw\n",
-        );
-        let mut report = PostureReport::empty();
-
-        evaluate_filesystem_mounts(&policy, &mounts, &mut report);
-
-        assert!(report.filesystem.root_is_writable);
-        assert!(finding_ids(&report).contains(&"filesystem.root_writable"));
-        assert!(finding_ids(&report).contains(&"filesystem.disallowed_writable_mounts"));
-    }
-
-    #[test]
-    fn filesystem_detects_readonly_host_socket_mounts() {
-        let policy = policy_from_yaml(
-            r#"
-filesystem:
-  allowed_writable_paths:
-    - /tmp
-  deny_writable_root: true
-"#,
-        );
-        let mounts = parse_mountinfo(
-            "4 1 0:44 /docker.sock /var/run/docker.sock ro,relatime - bind /var/run/docker.sock ro\n",
-        );
-        let mut report = PostureReport::empty();
-
-        evaluate_filesystem_mounts(&policy, &mounts, &mut report);
-
-        assert!(report
-            .filesystem
-            .suspicious_mounts
-            .iter()
-            .any(|mount| mount.contains("docker.sock")));
-        assert!(finding_ids(&report).contains(&"filesystem.suspicious_host_mount"));
-    }
-
-    #[test]
-    fn egress_policy_is_flagged_without_metadata_probe() {
-        let policy = policy_from_yaml(
-            r#"
-network:
-  block_metadata: false
-  allowed_egress_hosts:
-    - api.example.com
-"#,
-        );
-        let mut report = PostureReport::empty();
-
-        apply_network(&policy, &mut report);
-
-        assert!(!report.network.metadata_probe_attempted);
-        assert!(finding_ids(&report).contains(&"network.egress_validation_todo"));
-    }
-}
+mod tests;

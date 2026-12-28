@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/your-org/southpaw/bindings/go/southpaw"
+	"github.com/dafinley/southpaw/bindings/go/southpaw"
 )
 
 func main() {

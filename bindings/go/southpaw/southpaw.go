@@ -6,10 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
-	"path/filepath"
-	"strings"
 )
 
 type Mode string
@@ -39,15 +36,16 @@ type Finding struct {
 }
 
 type Report struct {
-	Status        Status         `json:"status"`
-	RiskTotal     uint32         `json:"risk_total"`
-	WarnThreshold uint32         `json:"warn_threshold"`
-	FailThreshold uint32         `json:"fail_threshold"`
-	Findings      []Finding      `json:"findings"`
-	Identity      map[string]any `json:"identity"`
-	Filesystem    map[string]any `json:"filesystem"`
-	Sandbox       map[string]any `json:"sandbox"`
-	Network       map[string]any `json:"network"`
+	Status        Status            `json:"status"`
+	Checks        map[string]string `json:"checks"`
+	RiskTotal     uint32            `json:"risk_total"`
+	WarnThreshold uint32            `json:"warn_threshold"`
+	FailThreshold uint32            `json:"fail_threshold"`
+	Findings      []Finding         `json:"findings"`
+	Identity      map[string]any    `json:"identity"`
+	Filesystem    map[string]any    `json:"filesystem"`
+	Sandbox       map[string]any    `json:"sandbox"`
+	Network       map[string]any    `json:"network"`
 }
 
 type Options struct {
@@ -79,7 +77,6 @@ func Check(ctx context.Context, opts Options) (Report, error) {
 	if bin == "" {
 		bin = "southpaw"
 	}
-	bin = resolveBinary(bin)
 
 	args := []string{"check", "--format", "json"}
 	if opts.PolicyFile != "" {
@@ -88,8 +85,11 @@ func Check(ctx context.Context, opts Options) (Report, error) {
 	if opts.Mode != "" {
 		args = append(args, "--mode", string(opts.Mode))
 	}
-	if len(opts.ExtraArgs) > 0 {
-		args = append(args, opts.ExtraArgs...)
+	args = append(args, opts.ExtraArgs...)
+	for _, arg := range args {
+		if arg == "--exec" {
+			return report, errors.New("southpaw Check does not accept --exec")
+		}
 	}
 
 	cmd := exec.CommandContext(ctx, bin, args...)
@@ -99,6 +99,9 @@ func Check(ctx context.Context, opts Options) (Report, error) {
 	cmd.Stderr = &stderr
 
 	err := cmd.Run()
+	if err != nil && ctx.Err() != nil {
+		return report, &CommandError{ExitCode: -1, Stdout: stdout.String(), Stderr: stderr.String(), Err: ctx.Err()}
+	}
 	exitCode := 0
 	if err != nil {
 		var exitErr *exec.ExitError
@@ -124,33 +127,64 @@ func Check(ctx context.Context, opts Options) (Report, error) {
 		}
 	}
 
-	if decodeErr := json.Unmarshal(stdout.Bytes(), &report); decodeErr != nil {
-		return report, fmt.Errorf(
-			"decode southpaw JSON output: %w (stdout=%q stderr=%q)",
-			decodeErr,
-			stdout.String(),
-			stderr.String(),
-		)
+	report, err = decodeReport(stdout.Bytes(), exitCode)
+	if err != nil {
+		return Report{}, &CommandError{
+			ExitCode: exitCode, Stdout: stdout.String(), Stderr: stderr.String(),
+			Err: fmt.Errorf("decode southpaw JSON output: %w", err),
+		}
 	}
 
 	return report, nil
 }
 
-func resolveBinary(bin string) string {
-	if filepath.IsAbs(bin) || strings.ContainsRune(bin, os.PathSeparator) {
-		return bin
+func decodeReport(data []byte, exitCode int) (Report, error) {
+	// Pointers distinguish absent or null counters from a valid zero risk score.
+	var wire struct {
+		Report
+		RiskTotal     *uint32 `json:"risk_total"`
+		WarnThreshold *uint32 `json:"warn_threshold"`
+		FailThreshold *uint32 `json:"fail_threshold"`
+		Findings      []struct {
+			Finding
+			Score *uint32 `json:"score"`
+		} `json:"findings"`
 	}
-
-	resolved, err := exec.LookPath(bin)
-	if err == nil {
-		return resolved
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return Report{}, err
 	}
-	if errors.Is(err, exec.ErrDot) && resolved != "" {
-		if abs, absErr := filepath.Abs(resolved); absErr == nil {
-			return abs
+	report := wire.Report
+	want, known := map[Status]int{StatusPass: 0, StatusWarn: 1, StatusDegraded: 1, StatusFail: 2}[report.Status]
+	if !known || want != exitCode {
+		return Report{}, fmt.Errorf("invalid status %q for exit %d", report.Status, exitCode)
+	}
+	if wire.RiskTotal == nil || wire.WarnThreshold == nil || wire.FailThreshold == nil ||
+		wire.Findings == nil || len(report.Checks) == 0 || report.Identity == nil ||
+		report.Filesystem == nil || report.Sandbox == nil || report.Network == nil {
+		return Report{}, errors.New("incomplete southpaw report")
+	}
+	report.RiskTotal, report.WarnThreshold, report.FailThreshold = *wire.RiskTotal, *wire.WarnThreshold, *wire.FailThreshold
+	if report.WarnThreshold == 0 || report.WarnThreshold > report.FailThreshold ||
+		(report.Status == StatusPass && report.RiskTotal >= report.WarnThreshold) {
+		return Report{}, errors.New("invalid report thresholds")
+	}
+	for id, outcome := range report.Checks {
+		if id == "" || (outcome != "pass" && outcome != "fail" && outcome != "unknown") ||
+			(report.Status == StatusPass && outcome != "pass") {
+			return Report{}, fmt.Errorf("invalid check %q", id)
 		}
 	}
-	return bin
+	report.Findings = make([]Finding, 0, len(wire.Findings))
+	for _, finding := range wire.Findings {
+		if finding.Score == nil || finding.ID == "" || finding.Section == "" || finding.Message == "" ||
+			(finding.Severity != "info" && finding.Severity != "warn" && finding.Severity != "fail") ||
+			(report.Status == StatusPass && finding.Severity != "info") {
+			return Report{}, errors.New("invalid finding")
+		}
+		finding.Finding.Score = *finding.Score
+		report.Findings = append(report.Findings, finding.Finding)
+	}
+	return report, nil
 }
 
 func Require(ctx context.Context, opts Options) (Report, error) {

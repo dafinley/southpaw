@@ -1,28 +1,43 @@
-GOCACHE ?= /tmp/southpaw-go-build
 PYTHON ?= python3
+CARGO_TARGET_DIR ?= target
 
-.PHONY: fmt check test test-rust test-go test-python smoke-cli
+.PHONY: fmt check test test-rust test-go test-python smoke-cli test-node test-deno test-docker
 
 fmt:
 	cargo fmt --all
-	gofmt -w bindings/go/southpaw/*.go
+	gofmt -w bindings/go/southpaw/*.go examples/languages/go/*.go
 
 check:
-	cargo check -p southpaw-core -p southpaw-cli -p southpaw --offline
-	cd bindings/go && GOCACHE=$(GOCACHE) go test ./...
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -c "import ast, pathlib; [ast.parse(pathlib.Path(p).read_text(), filename=p) for p in ('bindings/python/southpaw/__init__.py', 'bindings/python/southpaw/client.py')]"
+	cargo fmt --all --check
+	cargo clippy --workspace --all-targets --locked -- -D warnings
+	go -C bindings/go vet ./...
+	test -z "$$(gofmt -l bindings/go/southpaw examples/languages/go)"
+	PYTHONPATH=bindings/python $(PYTHON) -B -c "import southpaw"
 
 test: test-rust test-go test-python smoke-cli
 
 test-rust:
-	cargo test -p southpaw-core -p southpaw-cli -p southpaw --offline
+	cargo test --workspace --locked
 
 test-go:
-	cd bindings/go && GOCACHE=$(GOCACHE) go test ./...
+	go -C bindings/go test ./...
 
 test-python:
-	PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=bindings/python $(PYTHON) -m unittest discover -s bindings/python/tests
+	$(PYTHON) -B -m unittest discover -s bindings/python/tests
 
 smoke-cli:
-	cargo run -p southpaw-cli -- check --policy examples/southpaw.yaml --format json >/tmp/southpaw-smoke.json || { status=$$?; test $$status -eq 1 -o $$status -eq 2; }
-	test -s /tmp/southpaw-smoke.json
+	cargo build --locked -p southpaw-cli
+	PYTHONPATH=bindings/python $(PYTHON) -B tests/smoke.py "$(abspath $(CARGO_TARGET_DIR))/debug/southpaw"
+	PATH="$(abspath $(CARGO_TARGET_DIR))/debug:$$PATH" SOUTHPAW_MODE=warn go -C examples/languages/go run .
+
+test-node:
+	node bindings/node/build.mjs
+	node bindings/node/test.mjs
+	bun bindings/node/test.mjs
+
+test-deno:
+	cargo check --locked -p southpaw-deno-wasm --target wasm32-unknown-unknown
+	deno check bindings/deno/mod.ts
+
+test-docker:
+	$(PYTHON) -B tests/docker.py

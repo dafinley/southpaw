@@ -74,6 +74,132 @@ fn stdout_json(output: &Output) -> Value {
 }
 
 #[test]
+fn invalid_policies_are_errors_even_in_warn_mode() {
+    let dir = temp_dir("bad-policy");
+    for (file, input, expected) in [
+        (
+            "bad.json",
+            r#"{"version":"1.0","sandbox":{"require_secomp":true}}"#,
+            "require_secomp",
+        ),
+        (
+            "bad.yaml",
+            "version: '1.0'\nsandbox:\n  require_no_new_priv: true",
+            "require_no_new_priv",
+        ),
+        ("bad.yaml", "version: '72.0'", "unsupported policy version"),
+        ("bad.yaml", "version: '1.0'\nsandbox:", "sandbox"),
+        ("bad.yaml", "identity: {}", "version"),
+    ] {
+        fs::write(dir.join(file), input).unwrap();
+        let output = run(
+            &[
+                "check",
+                "--policy",
+                file,
+                "--mode",
+                "warn",
+                "--exec",
+                "never-launch",
+                "--help",
+            ],
+            &dir,
+        );
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(expected));
+    }
+}
+
+#[test]
+fn flags_override_all_environment_defaults() {
+    let dir = temp_dir("flags");
+    write_deterministic_fail_policy(&dir);
+    let output = Command::new(southpaw_bin())
+        .current_dir(&dir)
+        .env("SOUTHPAW_POLICY", "missing.yaml")
+        .env("SOUTHPAW_FORMAT", "text")
+        .env("SOUTHPAW_MODE", "warn")
+        .args([
+            "check",
+            "--policy",
+            "fail.yaml",
+            "--format",
+            "json",
+            "--mode",
+            "fail",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let json = stdout_json(&output);
+    assert_eq!(json["status"], "fail");
+    assert_eq!(json["checks"]["network.egress_validation_todo"], "fail");
+}
+
+#[test]
+fn exec_requires_a_command() {
+    let dir = temp_dir("exec-empty");
+    let output = run(&["check", "--exec"], &dir);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("missing command"));
+}
+
+#[cfg(unix)]
+#[test]
+fn exec_preserves_child_flags_and_exit_code_without_logging_arguments() {
+    let dir = temp_dir("exec-args");
+    fs::rename(
+        write_deterministic_fail_policy(&dir),
+        dir.join("southpaw.yaml"),
+    )
+    .unwrap();
+    for mode in ["warn", "degraded"] {
+        let output = run(
+            &[
+                "--mode",
+                mode,
+                "--exec",
+                "/bin/sh",
+                "-c",
+                r#"printf '<%s>' "$@"; exit 37"#,
+                "app",
+                "--help",
+                "-h",
+                "--version",
+                "-v",
+                "--exec",
+                "--mode",
+                "private value",
+            ],
+            &dir,
+        );
+        assert_eq!(output.status.code(), Some(37));
+        assert!(output
+            .stdout
+            .ends_with(b"<--help><-h><--version><-v><--exec><--mode><private value>"));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("private value"));
+    }
+    let blocked = run(&["--exec", "/bin/echo", "child-started", "--version"], &dir);
+    assert_eq!(blocked.status.code(), Some(2));
+    assert!(!String::from_utf8_lossy(&blocked.stdout).contains("child-started"));
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn unsupported_platform_is_unknown_and_blocks_by_default() {
+    let dir = temp_dir("platform");
+    fs::write(dir.join("southpaw.yaml"), "version: '1.0'").unwrap();
+    let output = run(&["check", "--json"], &dir);
+    assert_eq!(output.status.code(), Some(2));
+    let json = stdout_json(&output);
+    assert_eq!(json["checks"]["identity.non_root"], "unknown");
+    assert_eq!(json["checks"]["runtime.platform_unsupported"], "unknown");
+    let text = run(&["check"], &dir);
+    assert!(!String::from_utf8_lossy(&text.stdout).contains("  ok"));
+}
+
+#[test]
 fn help_and_version_succeed() {
     let dir = temp_dir("help-version");
 

@@ -17,6 +17,7 @@ COPY southpaw /usr/local/bin/southpaw
 RUN chmod +x /usr/local/bin/southpaw
 
 COPY examples/policies/python-runtime.yaml /etc/southpaw/southpaw.yaml
+USER 10001:10001
 
 # Run Southpaw first, then replace PID 1 with the Python process (`--exec` uses exec on Unix).
 ENTRYPOINT ["southpaw", "check", "--policy", "/etc/southpaw/southpaw.yaml", "--exec", "python", "-m", "your_app"]

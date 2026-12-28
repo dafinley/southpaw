@@ -1,0 +1,14 @@
+.git
+**/target
+**/.env*
+**/.aws
+**/.cargo
+**/.cargo-local
+**/.cache
+**/.venv
+**/node_modules
+**/__pycache__
+**/*.node
+**/*.pem
+**/*.key
+bindings/deno/pkg

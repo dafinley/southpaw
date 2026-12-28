@@ -5,9 +5,8 @@ identity:
   allowed_uids: []
 
 filesystem:
-  allowed_writable_paths:
-    - /tmp
-    - /app
+  # Demo only: isolate the non-root check from runtime-specific mounts.
+  allowed_writable_paths: ["/"]
   deny_writable_root: false
 
 sandbox:
@@ -27,4 +26,5 @@ severity:
 
 enforcement:
   mode: fail
+  on_unknown: warn
 

@@ -28,5 +28,5 @@ docker build -f examples/languages/node-bun/Dockerfile.bun -t southpaw-bun-demo 
 docker run --rm southpaw-bun-demo
 ```
 
-The N-API wrapper in `bindings/node` is currently scaffolded. Use this CLI pattern for a working demo today.
+For the in-process N-API wrapper, run `make test-node` from the repo root.
 

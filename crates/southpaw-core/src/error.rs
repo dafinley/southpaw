@@ -6,6 +6,7 @@ pub enum Error {
     Json(serde_json::Error),
     Yaml(serde_yaml::Error),
     InvalidPolicyFormat(String),
+    InvalidPolicy(String),
 }
 
 impl Display for Error {
@@ -15,6 +16,7 @@ impl Display for Error {
             Self::Json(err) => write!(f, "json error: {err}"),
             Self::Yaml(err) => write!(f, "yaml error: {err}"),
             Self::InvalidPolicyFormat(fmt) => write!(f, "unsupported policy format: {fmt}"),
+            Self::InvalidPolicy(reason) => write!(f, "invalid policy: {reason}"),
         }
     }
 }

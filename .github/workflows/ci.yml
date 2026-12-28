@@ -5,30 +5,48 @@ on:
     branches: ["main", "codex/**"]
   pull_request:
 
-jobs:
-  rust:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Format
-        run: cargo fmt --all --check
-      - name: Test core
-        run: cargo test -p secure-posture-core
-      - name: Build CLI
-        run: cargo build -p secure-posture-cli --release
+permissions:
+  contents: read
 
-  bindings-smoke:
+jobs:
+  check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v4
         with:
-          node-version: "20"
-      - name: Node wrapper import smoke test
-        run: node --input-type=module -e "import('./bindings/node/index.js').then(m => console.log(typeof m.checkPosture))"
-      - name: Deno wrapper static check (placeholder)
-        run: test -f bindings/deno/mod.ts
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: bindings/go/go.mod
+          cache: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: make check test
+      - run: cargo build --locked -p southpaw-cli --release
+
+  javascript:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@v2
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - run: make test-node test-deno
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: make test-docker
 

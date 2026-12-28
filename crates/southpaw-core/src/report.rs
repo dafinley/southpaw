@@ -2,7 +2,26 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::policy::{Policy, RunMode};
+use crate::policy::{Policy, RunMode, UnknownAction};
+
+/// Evidence for an individual check before policy modes affect startup.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckOutcome {
+    Pass,
+    Fail,
+    Unknown,
+}
+
+impl From<Option<bool>> for CheckOutcome {
+    fn from(passed: Option<bool>) -> Self {
+        match passed {
+            Some(true) => Self::Pass,
+            Some(false) => Self::Fail,
+            None => Self::Unknown,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -42,6 +61,25 @@ pub struct Finding {
     pub details: BTreeMap<String, String>,
 }
 
+impl Finding {
+    pub(crate) fn new(
+        id: &str,
+        section: FindingSection,
+        message: &str,
+        severity: FindingSeverity,
+        score: u32,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            section,
+            message: message.into(),
+            severity,
+            score,
+            details: BTreeMap::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct IdentityReport {
     pub uid: Option<u32>,
@@ -71,6 +109,8 @@ pub struct SandboxReport {
     pub apparmor_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub apparmor_profile: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selinux_context: Option<String>,
     pub selinux_enforcing: Option<bool>,
 }
 
@@ -83,6 +123,8 @@ pub struct NetworkReport {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PostureReport {
     pub status: PostureStatus,
+    #[serde(default)]
+    pub checks: BTreeMap<String, CheckOutcome>,
     pub risk_total: u32,
     pub warn_threshold: u32,
     pub fail_threshold: u32,
@@ -101,9 +143,35 @@ impl Default for PostureReport {
 }
 
 impl PostureReport {
+    pub(crate) fn record(&mut self, policy: &Policy, passed: Option<bool>, mut finding: Finding) {
+        let outcome = CheckOutcome::from(passed);
+        self.checks.insert(finding.id.clone(), outcome);
+        match outcome {
+            CheckOutcome::Pass => return,
+            CheckOutcome::Fail => {}
+            CheckOutcome::Unknown => {
+                // No evidence to score. The policy decides whether uncertainty blocks startup.
+                finding.score = 0;
+                if policy.enforcement.on_unknown == UnknownAction::Warn {
+                    finding.severity = FindingSeverity::Warn;
+                }
+                if !matches!(finding.section, FindingSection::Runtime)
+                    && finding.id != "filesystem.mountinfo_unavailable"
+                {
+                    finding.message = "Insufficient evidence to evaluate this check".into();
+                }
+                if finding.id == "identity.allowed_uids" {
+                    finding.id = "identity.allowed_uids_unknown".into();
+                }
+            }
+        }
+        self.findings.push(finding);
+    }
+
     pub fn empty() -> Self {
         Self {
             status: PostureStatus::Pass,
+            checks: BTreeMap::new(),
             risk_total: 0,
             warn_threshold: 0,
             fail_threshold: 0,
@@ -153,7 +221,10 @@ impl PostureReport {
     }
 
     pub fn evaluate_against(&mut self, policy: &Policy) {
-        let total_score: u32 = self.findings.iter().map(|f| f.score).sum();
+        let total_score = self
+            .findings
+            .iter()
+            .fold(0u32, |total, f| total.saturating_add(f.score));
         let has_fail = self
             .findings
             .iter()
@@ -208,6 +279,41 @@ mod tests {
 
         assert_eq!(report.status, PostureStatus::Pass);
         assert_eq!(report.risk_total, 0);
+    }
+
+    #[test]
+    fn unknown_is_distinct_from_failure_and_mode_only_changes_startup() {
+        use super::{CheckOutcome, Finding};
+        use crate::policy::UnknownAction;
+        for (mode, on_unknown, expected) in [
+            (RunMode::Fail, UnknownAction::Fail, PostureStatus::Fail),
+            (RunMode::Fail, UnknownAction::Warn, PostureStatus::Warn),
+            (RunMode::Warn, UnknownAction::Fail, PostureStatus::Warn),
+            (
+                RunMode::Degraded,
+                UnknownAction::Fail,
+                PostureStatus::Degraded,
+            ),
+        ] {
+            let mut policy = policy_with_mode(mode);
+            policy.enforcement.on_unknown = on_unknown;
+            let mut report = PostureReport::empty();
+            report.record(
+                &policy,
+                None,
+                Finding::new(
+                    "test",
+                    FindingSection::Runtime,
+                    "bad",
+                    FindingSeverity::Fail,
+                    10,
+                ),
+            );
+            report.evaluate_against(&policy);
+            assert_eq!(report.status, expected);
+            assert_eq!(report.checks["test"], CheckOutcome::Unknown);
+            assert_eq!(report.risk_total, 0);
+        }
     }
 
     #[test]

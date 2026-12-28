@@ -1,11 +1,13 @@
 use std::{path::Path, process};
 
 pub use southpaw_core::{
-    check_posture, check_posture_from_path, check_posture_from_policy_str, policy, report, Error,
-    Finding, FindingSection, FindingSeverity, FsReport, IdentityReport, NetworkReport, Policy,
-    PostureReport, PostureStatus, Result, SandboxReport,
+    check_posture, check_posture_from_path, check_posture_from_policy_str, policy, report,
+    CheckOutcome, Error, Finding, FindingSection, FindingSeverity, FsReport, IdentityReport,
+    NetworkReport, Policy, PostureReport, PostureStatus, Result, SandboxReport,
 };
 
+// Keep the original public variant carrying an owned report.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum StartupError {
     Core(Error),
@@ -39,26 +41,26 @@ pub fn check_with_policy_path(path: impl AsRef<Path>) -> Result<PostureReport> {
     check_posture_from_path(path)
 }
 
+// Keep the public error variant source-compatible with callers matching on the report.
+#[allow(clippy::result_large_err)]
 pub fn require_startup_posture(
     path: impl AsRef<Path>,
 ) -> std::result::Result<PostureReport, StartupError> {
-    let report = check_posture_from_path(path).map_err(StartupError::Core)?;
-    if matches!(report.status, PostureStatus::Fail) {
-        return Err(StartupError::Failed(report));
+    let report = check_posture_from_path(path)?;
+    match report.status {
+        PostureStatus::Fail => Err(StartupError::Failed(report)),
+        _ => Ok(report),
     }
-    Ok(report)
 }
 
 pub fn check_or_exit(path: impl AsRef<Path>) -> PostureReport {
-    match check_posture_from_path(path) {
-        Ok(report) => {
-            if matches!(report.status, PostureStatus::Fail) {
-                eprintln!("southpaw: startup blocked (status=fail)");
-                process::exit(2);
-            }
-            report
+    match require_startup_posture(path) {
+        Ok(report) => report,
+        Err(StartupError::Failed(_)) => {
+            eprintln!("southpaw: startup blocked (status=fail)");
+            process::exit(2);
         }
-        Err(err) => {
+        Err(StartupError::Core(err)) => {
             eprintln!("southpaw: posture check error: {err}");
             process::exit(2);
         }
@@ -71,5 +73,34 @@ fn report_status(report: &PostureReport) -> &'static str {
         PostureStatus::Warn => "warn",
         PostureStatus::Fail => "fail",
         PostureStatus::Degraded => "degraded",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn require_distinguishes_errors_failures_and_warnings() {
+        let dir = std::env::temp_dir().join(format!("southpaw-rust-{}", process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("policy.yaml");
+        assert!(matches!(
+            require_startup_posture(&path),
+            Err(StartupError::Core(_))
+        ));
+        let policy = "version: '1.0'\nnetwork: {allowed_egress_hosts: [example.org]}";
+        fs::write(&path, policy).unwrap();
+        let Err(StartupError::Failed(report)) = require_startup_posture(&path) else {
+            panic!("expected a rejected report");
+        };
+        assert_eq!(report.status, PostureStatus::Fail);
+        fs::write(&path, format!("{policy}\nenforcement: {{mode: warn}}")).unwrap();
+        assert_eq!(
+            require_startup_posture(path).unwrap().status,
+            PostureStatus::Warn
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 }

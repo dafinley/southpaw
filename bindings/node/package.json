@@ -1,6 +1,6 @@
 {
   "name": "@southpaw/southpaw",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Node.js and Bun wrapper for southpaw",
   "type": "module",
   "exports": {
@@ -9,12 +9,13 @@
   "types": "./index.d.ts",
   "files": [
     "index.js",
+    "report.js",
     "index.d.ts",
     "README.md",
     "native"
   ],
   "scripts": {
-    "build:native": "echo \"TODO: wire napi build pipeline\"",
-    "test:import": "node --input-type=module -e \"import('./index.js').then(m => console.log(typeof m.checkPosture))\""
+    "build:native": "node build.mjs",
+    "test": "node test.mjs"
   }
 }

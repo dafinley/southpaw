@@ -1,0 +1,16 @@
+# Build from repo root:
+# docker build -f examples/languages/node-bun/Dockerfile.node -t southpaw-node-demo .
+
+FROM rust:1-bookworm AS southpaw-builder
+WORKDIR /repo
+COPY . .
+RUN cargo build -p southpaw-cli --release
+
+FROM node:22-bookworm-slim
+WORKDIR /app
+COPY --from=southpaw-builder /repo/target/release/southpaw /usr/local/bin/southpaw
+COPY examples/languages/node-bun/app.mjs /app/app.mjs
+COPY examples/languages/node-bun/southpaw.yaml /app/southpaw.yaml
+RUN useradd --uid 10001 --create-home appuser
+USER appuser
+ENTRYPOINT ["southpaw", "check", "--policy", "/app/southpaw.yaml", "--exec", "node", "/app/app.mjs"]
