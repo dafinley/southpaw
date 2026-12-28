@@ -53,10 +53,9 @@ jobs:
       - run: make test-node test-deno
 
   docker:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
       - run: make test-docker
-      - uses: azure/setup-kubectl@776406bce94f63e41d621b960d78ee25c8b76ede # v4
       - run: kubectl kustomize examples/kubernetes
 
