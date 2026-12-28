@@ -1,6 +1,8 @@
 name: Distribution
 
 on:
+  push:
+    branches: ["codex/v*"]
   workflow_dispatch:
     inputs:
       draft:
@@ -16,7 +18,28 @@ concurrency:
 
 jobs:
   ci:
+    # Branch pushes already run the regular CI workflow.
+    if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/ci.yml
+
+  kubernetes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: echo "KUBECONFIG=$RUNNER_TEMP/southpaw-kubeconfig" >> "$GITHUB_ENV"
+      - run: docker build --target demo -t southpaw-demo:local .
+      - name: Create disposable kind cluster
+        run: |
+          kind create cluster --name southpaw --wait 120s \
+            --image kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+          kind load docker-image southpaw-demo:local --name southpaw
+      - name: Verify allowed and blocked startup in Kubernetes
+        run: python3 -B tests/kubernetes.py
+      - if: always()
+        run: kind delete cluster --name southpaw
 
   build:
     runs-on: ubuntu-24.04
@@ -30,7 +53,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Require a stable version and a main commit for a draft
-        if: inputs.draft
+        if: github.event_name == 'workflow_dispatch' && inputs.draft
         run: |
           test "$GITHUB_REF_TYPE" = tag
           python3 tools/dist.py --tag "$GITHUB_REF_NAME"
@@ -60,8 +83,8 @@ jobs:
           retention-days: 14
 
   draft:
-    if: inputs.draft && github.ref_type == 'tag' && github.repository == 'dafinley/southpaw'
-    needs: [ci, build]
+    if: github.event_name == 'workflow_dispatch' && inputs.draft && github.ref_type == 'tag' && github.repository == 'dafinley/southpaw'
+    needs: [ci, build, kubernetes]
     runs-on: ubuntu-24.04
     environment: release
     permissions:

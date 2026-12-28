@@ -78,10 +78,11 @@ this project. Candidate names are not reservations.
 1. Align the workspace version, exact core dependency, Rust demo and npm
    version. Python uses `X.Y.Z.devN` for `X.Y.Z-dev.N`. Refresh both Cargo
    lockfiles. Run `make check test check-dist` and the package rehearsal.
-2. Once the [Distribution workflow](.github/workflows/release.yml) is on the
-   default branch, run it manually with **draft unchecked**. Inspect the CI
-   results, package contents and the `southpaw-distribution` Actions artifact.
-   No signing or GitHub release writes occur on this path.
+2. Push a `codex/v*` branch to run both CI and the [Distribution rehearsal](.github/workflows/release.yml).
+   Check both results: the rehearsal runs a disposable Kubernetes cluster and
+   uploads the `southpaw-distribution` Actions artifact for 14 days. Branch
+   pushes cannot sign or create releases. Once on the default branch, the
+   workflow can also be run manually with **draft unchecked**.
 3. Before a real release, configure the GitHub `release` environment with
    required reviewers and tag restrictions. Protect release tags. A workflow
    naming an environment does not set up reviewer protection. Review the

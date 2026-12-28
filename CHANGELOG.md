@@ -5,7 +5,8 @@
 - Added static Linux amd64 and arm64 CLI archives, a non-root scratch image,
   a multi-platform OCI export and a Kubernetes startup example.
 - Added offline consumer tests, SHA-256 checksums, a CLI dependency SBOM
-  and a manual GitHub release rehearsal with optional attested drafts.
+  and GitHub release rehearsals with live Kubernetes checks. Attested drafts
+  are restricted to manual runs on stable tags.
 - Added a Linux glibc npm candidate with both native prebuilds. Python still
   requires a matching CLI. Nothing is published by the local packaging commands.
 - The Rust wrapper and Python distribution now use `southpaw-runtime` to

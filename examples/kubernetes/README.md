@@ -4,6 +4,10 @@ This Job checks the **application container** before running `/bin/echo`.
 An init container or sidecar would inspect a different process and mounts.
 No Service, cloud credentials, metadata probes or external endpoints are needed.
 
+The [distribution rehearsal](../../.github/workflows/release.yml) runs the
+Job twice on a disposable kind cluster. It checks the report, process exit
+code and application marker for both the allowed UID and a denied UID.
+
 From the repository root, with Docker and kubectl:
 
 ```sh
