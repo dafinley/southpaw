@@ -2,7 +2,16 @@
 
 This package provides a Python-first API that shells out to the `southpaw` CLI and parses JSON output.
 
-It is the fastest path to Python support because it avoids native extension packaging while preserving the Rust core as the source of truth.
+The distribution is named `southpaw-runtime`; the import remains `southpaw`.
+Use a fresh virtual environment. The similarly named `southpaw` on PyPI is
+unrelated and can conflict with this import. The wheel does not install the
+CLI. Install the matching CLI separately.
+
+From a local distribution build, install the standalone wheel offline:
+
+```sh
+python -m pip install --no-index --no-deps dist/packages/southpaw_runtime-*.whl
+```
 
 ## Install (local repo dev)
 
@@ -11,7 +20,7 @@ pip install -e ./bindings/python
 ```
 
 Use the matching CLI on `PATH` or pass an absolute path as `southpaw_bin`.
-See the [Python demo](../../examples/languages/python/README.md). Both functions
+See the [Python demo](https://github.com/dafinley/southpaw/tree/main/examples/languages/python). Both functions
 raise `PostureCommandError` for malformed reports, status/exit mismatches and
 command failures. Only `require_posture` raises `PostureFailure` for a valid
 failure report. Inspect `report["checks"]` for individual outcomes.

@@ -129,6 +129,36 @@ fn exec_requires_a_command() {
 
 #[cfg(unix)]
 #[test]
+fn exec_json_is_one_record_before_child_output_or_block() {
+    let dir = temp_dir("exec-json");
+    write_deterministic_fail_policy(&dir);
+    for (mode, code, child) in [("warn", 0, "started\n"), ("fail", 2, "")] {
+        let output = run(
+            &[
+                "check",
+                "--policy",
+                "fail.yaml",
+                "--mode",
+                mode,
+                "--json",
+                "--exec",
+                "/bin/echo",
+                "started",
+            ],
+            &dir,
+        );
+        assert_eq!(output.status.code(), Some(code));
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let (line, rest) = stdout.split_once('\n').unwrap();
+        let report: Value = serde_json::from_str(line).expect("one complete JSON record");
+        assert_eq!(report["status"], mode);
+        assert_eq!(rest, child);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
 fn exec_preserves_child_flags_and_exit_code_without_logging_arguments() {
     let dir = temp_dir("exec-args");
     fs::rename(

@@ -1,0 +1,16 @@
+version: "1.0"
+identity:
+  require_non_root: true
+  allowed_uids: [10001]
+filesystem:
+  deny_writable_root: true
+  # Demo only: ignore runtime-specific writable mounts, not the root mount.
+  allowed_writable_paths: ["/"]
+sandbox:
+  require_no_new_privs: true
+  require_seccomp: true
+network:
+  block_metadata: false
+enforcement:
+  mode: fail
+  on_unknown: fail

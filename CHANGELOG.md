@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.0
+
+- Entrypoint checks with `--json --exec` now emit one JSON line so merged
+  container logs do not split the report around launch diagnostics. Standalone
+  JSON output and the report schema are unchanged.
+- Added static Linux amd64 and arm64 CLI archives, a non-root scratch image,
+  a multi-platform OCI export and a Kubernetes startup example.
+- Added offline consumer tests, SHA-256 checksums, a CLI dependency SBOM
+  and GitHub release rehearsals with live Kubernetes checks. Attested drafts
+  are restricted to manual runs on stable tags.
+- Added a Linux glibc npm tarball with both native prebuilds. Python still
+  requires a matching CLI. This release targets GitHub, not package registries.
+- The Rust wrapper and Python distribution now use `southpaw-runtime` to
+  avoid registry collisions. Rust path dependencies must specify
+  `package = "southpaw-runtime"`. Imports stay `southpaw`; the CLI and
+  policy version `"1.0"` are unchanged.
+
 ## 0.3.0
 
 ### Migration

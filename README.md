@@ -4,11 +4,24 @@ Southpaw checks a Linux process and its container at startup. It can report what
 it observes or refuse to start the application. The Rust core powers the CLI,
 Rust library, Node/Bun addon and Deno/WASM evaluator. Python and Go call the CLI.
 
-[Release notes](CHANGELOG.md) | [Security policy](SECURITY.md) | [MIT license](LICENSE)
+[Release notes](CHANGELOG.md) | [Distribution](DISTRIBUTION.md) | [Security policy](SECURITY.md) | [MIT license](LICENSE)
 
 ## Try it
 
-From the repository root with stable Rust installed:
+From the repository root with Docker, no host Rust installation needed:
+
+```sh
+docker build --target demo -t southpaw-demo:local .
+docker run --rm --read-only --network=none --cap-drop=ALL \
+  --security-opt=no-new-privileges southpaw-demo:local
+```
+
+Expect a JSON report and `APPLICATION_STARTED`. Remove `--read-only` to
+see a failure (exit 2) without the marker. This [demo policy](examples/kubernetes/southpaw.yaml)
+allows writable mounts other than root and makes no network probes.
+See the [Kubernetes Job](examples/kubernetes/README.md) for the same test on a cluster.
+
+Or build locally with stable Rust:
 
 ```sh
 cargo build --locked -p southpaw-cli
@@ -17,10 +30,23 @@ southpaw --version
 southpaw check --policy examples/languages/python/southpaw.yaml --json
 ```
 
-This demo requires a non-root user, allows writable mounts and makes no network
+The local language demo requires a non-root user, allows writable mounts and makes no network
 probe. On macOS or another unsupported platform it reports `warn` and exits 1.
 For a reproducible Linux run, use `make test-docker` or a
 [language demo](examples/languages/README.md).
+
+### Choose an integration
+
+| Need | Start here |
+| --- | --- |
+| Any container, including Go and Deno | [Copy the static CLI into the app image](examples/docker/README.md) |
+| Linux CLI tarballs without installing Rust | [Verify a GitHub release](DISTRIBUTION.md#verify-a-signed-release) or run `make dist-cli` with Docker and Python 3.11+ |
+| In-process checks | [Rust](examples/languages/rust/README.md), [Node/Bun](bindings/node/README.md), [Deno](bindings/deno/README.md) |
+| CLI adapters | [Python](bindings/python/README.md), [Go](bindings/go/README.md) |
+
+For v0.4.0, use [GitHub Releases](https://github.com/dafinley/southpaw/releases)
+or [build from source](DISTRIBUTION.md). Registry publishing is deferred.
+The bare `southpaw` packages on PyPI and crates.io are not this project.
 
 ## Gate an application
 
@@ -51,8 +77,10 @@ deployment inputs. The default policy file is `southpaw.yaml`.
 The CLI prints its report before launching. Pass the executable and arguments as
 separate tokens after `--exec`. Southpaw forwards all of them, including
 `--help` and `--version`, without shell parsing. On Unix the application
-replaces Southpaw and its exit status applies. Use a check without `--exec`
-when stdout must contain a single JSON report.
+replaces Southpaw and its exit status applies. With `--json --exec`, the
+report is a single line on stdout, even when startup is blocked. Application
+output can follow; diagnostics go to stderr. Omit `--exec` to get just the
+pretty-printed JSON report.
 
 ## Policy and reports
 
@@ -89,6 +117,14 @@ enforcement:
 The JSON report includes `status`, `checks`, `findings`, `risk_total`,
 `warn_threshold`, `fail_threshold`, `identity`, `filesystem`, `sandbox` and
 `network`. A finding's `score` contributes to `risk_total`.
+
+## Upgrading to 0.4.0
+
+Keep policy version `"1.0"`. Rust path dependencies now need
+`package = "southpaw-runtime"`; Python's distribution has the same new
+name. Both still import as `southpaw`. Use the matching CLI with the
+Python and Go wrappers. When parsing `--json --exec` logs, read the startup
+report as one JSON line before application output.
 
 ## Upgrading to 0.3.0
 

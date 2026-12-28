@@ -26,8 +26,12 @@ Cargo uses the checked-in lockfile. Once dependencies are cached, set
 | `make test-node` | Build local addon and exercise Node.js and Bun |
 | `make test-deno` | Build WASM, run Deno 2 tests and verify restricted CLI subprocesses using Python |
 | `make test-docker` | Build the CLI in Docker and verify real Linux startup decisions |
+| `make check-dist` | Check release versions, tag rules and packaging fixtures with Python 3.11+ |
+| `make test-dist` | Build release candidates and smoke-test installed packages for both Linux architectures |
 
-The last three targets are separate from `make test` and run in CI. See
+Node, Deno, Docker and distribution checks are separate from `make test`.
+CI runs the lightweight packaging checks. See [distribution](DISTRIBUTION.md)
+for the full release rehearsal and prerequisites. See
 [Deno setup](bindings/deno/README.md) for the WASM target and matching
 wasm-bindgen CLI. Keep that CLI version in sync with Cargo.lock and CI. Docker tests
 need a Linux engine with seccomp and the usual Docker defaults. The tests
@@ -37,8 +41,8 @@ forces no-new-privileges cannot exercise the negative case.
 
 The CLI embeds the policy files under `crates/southpaw-cli/templates`.
 Update the corresponding examples at the same time. To verify that Cargo
-can build both archives without the repository examples, run
-`cargo package --locked -p southpaw-core -p southpaw-cli` on a clean checkout.
+can build the three public crates without the repository examples, run
+`cargo package --locked -p southpaw-core -p southpaw-cli -p southpaw-runtime` on a clean checkout.
 This checks packaging locally and does not publish anything.
 
 ## Fixtures

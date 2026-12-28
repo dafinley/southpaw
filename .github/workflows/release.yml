@@ -1,0 +1,118 @@
+name: Distribution
+
+on:
+  push:
+    branches: ["codex/v*"]
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: Sign and create a draft release (stable tag only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: distribution-${{ github.ref }}
+
+jobs:
+  ci:
+    # Branch pushes already run the regular CI workflow.
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/ci.yml
+
+  kubernetes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: echo "KUBECONFIG=$RUNNER_TEMP/southpaw-kubeconfig" >> "$GITHUB_ENV"
+      - run: docker build --target demo -t southpaw-demo:local .
+      - name: Create disposable kind cluster
+        run: |
+          kind create cluster --name southpaw --wait 120s \
+            --image kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+          kind load docker-image southpaw-demo:local --name southpaw
+      - name: Verify allowed and blocked startup in Kubernetes
+        run: python3 -B tests/kubernetes.py
+      - if: always()
+        run: kind delete cluster --name southpaw
+
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Require a stable version and a main commit for a draft
+        if: github.event_name == 'workflow_dispatch' && inputs.draft
+        run: |
+          test "$GITHUB_REF_TYPE" = tag
+          python3 tools/dist.py --tag "$GITHUB_REF_NAME"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: "0.11.7"
+          enable-cache: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+        with:
+          platforms: arm64
+      - name: Build and install both Linux distributions
+        run: make test-dist
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Assemble and verify multi-platform OCI archive
+        run: make dist-oci
+      - working-directory: dist/release
+        run: sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: southpaw-distribution
+          path: dist/release/
+          if-no-files-found: error
+          retention-days: 14
+
+  draft:
+    if: github.event_name == 'workflow_dispatch' && inputs.draft && github.ref_type == 'tag' && github.repository == 'dafinley/southpaw'
+    needs: [ci, build, kubernetes]
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: southpaw-distribution
+          path: dist
+      - name: Verify downloaded files and tag target
+        working-directory: dist
+        env:
+          LC_ALL: C
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum southpaw* | diff - SHA256SUMS
+          test "$(find . -mindepth 1 -maxdepth 1 | wc -l)" -eq "$(($(wc -l < SHA256SUMS) + 1))"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+      - name: Sign build provenance for every file, including SHA256SUMS
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/*
+          create-storage-record: false
+      - name: Draft only, never create a tag or publish to a registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft --generate-notes --title "Southpaw $GITHUB_REF_NAME"
