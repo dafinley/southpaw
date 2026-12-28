@@ -1,7 +1,19 @@
 # Node.js and Bun
 
-The local N-API addon uses the Rust collector in the current process.
-It is built from source. Prebuilt packages are not included.
+The N-API addon uses the Rust collector in the current process. The staged
+`@southpaw/southpaw` tarball includes Linux x64 and arm64 prebuilds for
+glibc (tested on Debian Bookworm), with no install scripts. It is not a CLI.
+For Alpine or other musl environments, use the static CLI entrypoint.
+
+From a local distribution build:
+
+```sh
+npm install --offline --ignore-scripts --no-audit --no-fund ./dist/packages/southpaw-southpaw-*.tgz
+```
+
+Import `{ checkPosture }` from `"@southpaw/southpaw"` when installed.
+
+## Build from source
 
 From the repository root with Rust stable and Node.js installed:
 
@@ -27,4 +39,4 @@ if (result.status === "fail") {
 A policy error rejects the promise. The native check is synchronous, including
 any configured metadata probe. Call it once before accepting traffic.
 For a subprocess-independent startup gate see the
-[CLI and Docker demos](../../examples/languages/node-bun/README.md).
+[CLI and Docker demos](https://github.com/dafinley/southpaw/tree/main/examples/languages/node-bun).

@@ -5,8 +5,9 @@ const require = createRequire(import.meta.url);
 
 function loadNativeBinding() {
   const candidates = [
+    `./prebuilds/${process.platform}-${process.arch}.node`,
     "./native/index.node",
-    "./index.node"
+    "./index.node",
   ];
 
   const errors = [];
@@ -19,8 +20,8 @@ function loadNativeBinding() {
   }
 
   throw new Error(
-    "southpaw native addon is not built yet.\n\n" +
-      "To build it:\n" +
+    `Cannot load the Southpaw addon for ${process.platform}-${process.arch}.\n` +
+      "Prebuilds target Linux x64 and arm64 with glibc. From a source checkout run:\n" +
       "  npm run build:native --prefix bindings/node\n\n" +
       "Expected one of: " + candidates.join(", ") + "\n" +
       "See bindings/node/README.md for details.\n\n" +

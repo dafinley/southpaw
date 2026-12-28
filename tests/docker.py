@@ -49,6 +49,20 @@ class StartupTests(unittest.TestCase):
         self.assertEqual(child.returncode, 0, child)
         self.assertTrue(child.stdout.endswith("STARTED --version --help\n"), child)
 
+    def test_kubernetes_demo_entrypoint(self):
+        demo = subprocess.check_output(
+            ["docker", "build", "--quiet", "--target", "demo", "."], text=True
+        ).strip()
+        args = ["docker", "run", "--rm", "--network=none", "--cap-drop=ALL",
+                "--security-opt=no-new-privileges"]
+        for flags, code in [(["--read-only"], 0), ([], 2)]:
+            with self.subTest(flags=flags):
+                result = subprocess.run([*args, *flags, demo], capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, code, result)
+                report, end = json.JSONDecoder().raw_decode(result.stdout)
+                self.assertEqual(result.stdout[end:].strip(), "APPLICATION_STARTED" if code == 0 else "")
+                self.assertEqual(report["checks"]["filesystem.root_writable"], "pass" if code == 0 else "fail")
+
     def test_required_flag_blocks_even_below_score_threshold(self):
         report = self.decision("fail", no_new_privs=False)
         self.assertIs(report["sandbox"]["no_new_privs"], False)

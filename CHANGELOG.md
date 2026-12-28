@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0 (unreleased)
+
+- Added static Linux amd64 and arm64 CLI archives, a non-root scratch image,
+  a multi-platform OCI export and a Kubernetes startup example.
+- Added offline consumer tests, SHA-256 checksums, a CLI dependency SBOM
+  and a manual GitHub release rehearsal with optional attested drafts.
+- Added a Linux glibc npm candidate with both native prebuilds. Python still
+  requires a matching CLI. Nothing is published by the local packaging commands.
+- The Rust wrapper and Python distribution now use `southpaw-runtime` to
+  avoid registry collisions. Rust path dependencies must specify
+  `package = "southpaw-runtime"`. Imports stay `southpaw`; the CLI and
+  policy version `"1.0"` are unchanged.
+
 ## 0.3.0
 
 ### Migration

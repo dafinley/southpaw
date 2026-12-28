@@ -1,7 +1,9 @@
 PYTHON ?= python3
 CARGO_TARGET_DIR ?= target
+DIST_DIR ?= dist
 
 .PHONY: fmt check test test-rust test-go test-python smoke-cli test-node build-deno test-deno test-docker
+.PHONY: dist dist-cli check-dist test-dist dist-oci
 
 fmt:
 	cargo fmt --all
@@ -45,3 +47,19 @@ test-deno: build-deno
 
 test-docker:
 	$(PYTHON) -B tests/docker.py
+
+check-dist:
+	$(PYTHON) -B tools/dist.py
+	$(PYTHON) -B -m unittest discover -s tools -p 'test_*.py'
+
+dist-cli: check-dist
+	$(PYTHON) -B tools/dist.py --cli-only --out "$(DIST_DIR)/cli"
+
+dist: check-dist
+	$(PYTHON) -B tools/dist.py --out "$(DIST_DIR)/packages"
+
+test-dist: dist
+	$(PYTHON) -B tests/distribution.py "$(DIST_DIR)/packages"
+
+dist-oci:
+	$(PYTHON) -B tools/oci.py "$(DIST_DIR)"

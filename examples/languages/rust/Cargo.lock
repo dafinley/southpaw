@@ -117,15 +117,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "southpaw"
-version = "0.3.0"
-dependencies = [
- "southpaw-core",
-]
-
-[[package]]
 name = "southpaw-core"
-version = "0.3.0"
+version = "0.4.0-dev.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -133,10 +126,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "southpaw-rust-demo"
-version = "0.3.0"
+name = "southpaw-runtime"
+version = "0.4.0-dev.0"
 dependencies = [
- "southpaw",
+ "southpaw-core",
+]
+
+[[package]]
+name = "southpaw-rust-demo"
+version = "0.4.0-dev.0"
+dependencies = [
+ "southpaw-runtime",
 ]
 
 [[package]]
