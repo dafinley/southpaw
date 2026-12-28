@@ -1,4 +1,9 @@
 export type SouthpawWasmModule = {
+  PreparedPolicy: new (text: string, hint?: string) => {
+    probes(): string;
+    evaluate_linux(facts: string, mountinfo: Uint8Array): string;
+    free(): void;
+  };
   check_posture_json_from_policy_text: (
     policyText: string,
     formatHint?: string | null,
@@ -13,13 +18,14 @@ export async function loadWasmBindings(): Promise<SouthpawWasmModule> {
     if (typeof mod.default === "function") {
       await mod.default();
     }
-    if (typeof mod.check_posture_json_from_policy_text !== "function") {
-      throw new Error("Generated WASM module is missing check_posture_json_from_policy_text");
+    if (typeof mod.check_posture_json_from_policy_text !== "function" ||
+        typeof mod.PreparedPolicy !== "function") {
+      throw new Error("Incompatible generated WASM module");
     }
     return mod as SouthpawWasmModule;
   } catch (err) {
     throw new Error(
-      "Deno WASM bindings are not built yet. Build the Rust WASM crate and generate ./pkg assets. " +
+      "Could not load Southpaw WASM. Run make build-deno and allow reading bindings/deno/pkg. " +
         String(err),
     );
   }

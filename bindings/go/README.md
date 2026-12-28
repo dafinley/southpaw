@@ -2,8 +2,8 @@
 
 This module provides a Go API that executes the `southpaw` CLI and parses its JSON report.
 
-Use the matching v0.2 CLI. From the repository root run `cargo build --locked
--p southpaw-cli` and `export PATH="$PWD/target/debug:$PATH"`. Go rejects
+Use the CLI built from the same checkout. From the repository root run
+`cargo build --locked -p southpaw-cli` and `export PATH="$PWD/target/debug:$PATH"`. Go rejects
 implicit relative PATH entries. Alternatively, set `Options.Binary` to the
 absolute path of a trusted executable. See the [Go demo](../../examples/languages/go/README.md).
 

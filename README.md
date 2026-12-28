@@ -2,7 +2,9 @@
 
 Southpaw checks a Linux process and its container at startup. It can report what
 it observes or refuse to start the application. The Rust core powers the CLI,
-Rust library and Node/Bun addon. Python and Go call the CLI.
+Rust library, Node/Bun addon and Deno/WASM evaluator. Python and Go call the CLI.
+
+[Release notes](CHANGELOG.md) | [Security policy](SECURITY.md) | [MIT license](LICENSE)
 
 ## Try it
 
@@ -88,6 +90,48 @@ The JSON report includes `status`, `checks`, `findings`, `risk_total`,
 `warn_threshold`, `fail_threshold`, `identity`, `filesystem`, `sandbox` and
 `network`. A finding's `score` contributes to `risk_total`.
 
+## Upgrading to 0.3.0
+
+Keep policy version `"1.0"`. Upgrade the checker before using the new probe
+and rebuild any local Node/Bun or Deno bindings. Both TCP timeouts must be
+between 1 and 30,000 ms.
+
+**Configuration change:** Remove nonempty `network.allowed_egress_hosts`
+lists or replace them with `[]`. Southpaw cannot enforce general egress
+allowlists. It now rejects this configuration before collection or launch
+in every mode. The CLI writes an error to stderr, produces no JSON report and
+exits 2. Enforce destination allowlists in your network layer.
+
+### Checking one blocked destination
+
+To check one destination that should be blocked, add this section to a
+policy. Replace the documentation address with a dedicated, authorized
+test endpoint under your control.
+
+```yaml
+network:
+  blocked_egress_probe:
+    ip: "192.0.2.1"
+    port: 443
+    timeout_ms: 500
+```
+
+The check is off unless configured. It makes a single TCP connection attempt
+to a literal IPv4 or IPv6 address with no DNS lookups, retries or payload.
+It runs independently of the metadata probe, including in warn mode.
+
+| Observation | `checks["network.blocked_egress"]` |
+| --- | --- |
+| Connection succeeded | `fail` |
+| OS denied the connection or reported no network route | `pass` |
+| Connection refused, timeout, other error or no evidence | `unknown` |
+
+See `network.blocked_egress_probe` for the target and observation. A missing
+observation is `null`. A pass is limited to this destination at check time.
+It cannot establish the cause of a denial or verify an entire allowlist.
+See [connect(2)](https://man7.org/linux/man-pages/man2/connect.2.html)
+for Linux connection errors.
+
 ## Upgrading to 0.2.0
 
 1. Use a quoted policy `version: "1.0"` in YAML or `"version": "1.0"` in JSON.
@@ -118,10 +162,10 @@ The JSON report includes `status`, `checks`, `findings`, `risk_total`,
   enforcement. See [Linux LSM interfaces](https://www.kernel.org/doc/html/latest/userspace-api/lsm.html)
   and [Docker AppArmor](https://docs.docker.com/engine/security/apparmor/).
 - `block_metadata` attempts a TCP connection to `169.254.169.254` on the
-  configured port. Success fails the check. Refusal or permission denial
-  passes it. Timeouts and other inconclusive errors are unknown. No HTTP
-  request is sent. A nonempty `allowed_egress_hosts` is unsupported and emits
-  `network.egress_validation_todo` as a failure even when the probe is off.
+  configured port. Success fails the check. An OS denial, no network route,
+  or a closed metadata port passes it. A refused connection is sufficient
+  for this service-specific check but does not prove outbound traffic is
+  blocked. Timeouts and missing evidence stay unknown. No HTTP request is sent.
 
 ## Integrations
 
@@ -129,8 +173,8 @@ Use [Docker entrypoints](examples/docker/README.md) for a language-independent
 gate. Rust applications can call [require_startup_posture](crates/southpaw/src/lib.rs)
 directly. See [Python](bindings/python/README.md), [Go](bindings/go/README.md),
 [Node/Bun](bindings/node/README.md) and [Deno](bindings/deno/README.md) for
-local development. The WASM build has no Linux collector. Use the CLI for Deno
-startup checks.
+local development. The Deno wrapper can supply Linux evidence to WASM when
+permissions allow. Prefer the CLI entrypoint for restricted Deno processes.
 
 Run `make check test` before submitting changes. See [CONTRIBUTING.md](CONTRIBUTING.md)
 for binding and container tests.

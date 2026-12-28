@@ -14,5 +14,7 @@ docker build -f examples/languages/deno/Dockerfile -t southpaw-deno-demo .
 docker run --rm southpaw-deno-demo
 ```
 
-The WASM wrapper in `bindings/deno` is currently scaffolded. Use this CLI pattern for a working demo today.
+For the in-process [Deno/WASM binding](../../../bindings/deno/README.md),
+run `make test-deno` from the repo root after installing its build tools.
+Prefer this CLI demo when the application cannot read Linux kernel files.
 

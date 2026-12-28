@@ -178,48 +178,17 @@ fn handle_init(args: &[String]) -> Result<i32, String> {
         })?;
     file.write_all(template.as_bytes())
         .map_err(|e| format!("failed to write southpaw.yaml: {e}"))?;
-    eprintln!("Created southpaw.yaml from `{template_name}` template — edit it to define your security policy.");
+    eprintln!("Created southpaw.yaml from `{template_name}` template. Edit it to define your security policy.");
     Ok(0)
 }
 
 fn policy_template(name: &str) -> Result<&'static str, String> {
     match name {
-        "default" => Ok(include_str!("../../../examples/southpaw.yaml")),
-        "minimal" => Ok(
-            r#"version: "1.0"
-
-identity:
-  require_non_root: true
-  allowed_uids: []
-
-filesystem:
-  allowed_writable_paths:
-    - /tmp
-  deny_writable_root: true
-
-sandbox:
-  require_seccomp: false
-  require_lsm: false
-  require_no_new_privs: false
-
-network:
-  block_metadata: true
-  metadata_probe_port: 80
-  metadata_probe_timeout_ms: 200
-  allowed_egress_hosts: []
-
-severity:
-  warn_threshold: 5
-  fail_threshold: 10
-
-enforcement:
-  mode: fail
-  on_unknown: fail
-"#,
-        ),
-        "python-runtime" => Ok(include_str!("../../../examples/policies/python-runtime.yaml")),
-        "go-runtime" => Ok(include_str!("../../../examples/policies/go-runtime.yaml")),
-        "rust-runtime" => Ok(include_str!("../../../examples/policies/rust-runtime.yaml")),
+        "default" => Ok(include_str!("../templates/default.yaml")),
+        "minimal" => Ok(include_str!("../templates/minimal.yaml")),
+        "python-runtime" => Ok(include_str!("../templates/python-runtime.yaml")),
+        "go-runtime" => Ok(include_str!("../templates/go-runtime.yaml")),
+        "rust-runtime" => Ok(include_str!("../templates/rust-runtime.yaml")),
         other => Err(format!(
             "unknown template `{other}` (expected default|minimal|python-runtime|go-runtime|rust-runtime)"
         )),

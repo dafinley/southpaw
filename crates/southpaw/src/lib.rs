@@ -2,8 +2,9 @@ use std::{path::Path, process};
 
 pub use southpaw_core::{
     check_posture, check_posture_from_path, check_posture_from_policy_str, policy, report,
-    CheckOutcome, Error, Finding, FindingSection, FindingSeverity, FsReport, IdentityReport,
-    NetworkReport, Policy, PostureReport, PostureStatus, Result, SandboxReport,
+    CheckOutcome, EgressReport, Error, Finding, FindingSection, FindingSeverity, FsReport,
+    IdentityReport, NetworkReport, Policy, PostureReport, PostureStatus, Result, SandboxReport,
+    TcpObservation,
 };
 
 // Keep the original public variant carrying an owned report.
@@ -90,7 +91,16 @@ mod tests {
             require_startup_posture(&path),
             Err(StartupError::Core(_))
         ));
-        let policy = "version: '1.0'\nnetwork: {allowed_egress_hosts: [example.org]}";
+        fs::write(
+            &path,
+            "version: '1.0'\nnetwork: {allowed_egress_hosts: [example.org]}",
+        )
+        .unwrap();
+        assert!(matches!(
+            require_startup_posture(&path),
+            Err(StartupError::Core(Error::InvalidPolicy(_)))
+        ));
+        let policy = "version: '1.0'\nidentity: {allowed_uids: [4294967295]}";
         fs::write(&path, policy).unwrap();
         let Err(StartupError::Failed(report)) = require_startup_posture(&path) else {
             panic!("expected a rejected report");

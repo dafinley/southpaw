@@ -65,12 +65,40 @@ class StartupTests(unittest.TestCase):
         self.policy["identity"]["allowed_uids"] = [10002]
         self.assertEqual(self.decision("fail")["checks"]["identity.allowed_uids"], "fail")
 
+    def test_egress_canary_in_network_isolated_container(self):
+        self.policy["network"] = {
+            "blocked_egress_probe": {"ip": "192.0.2.1", "port": 443, "timeout_ms": 200}
+        }
+        report = self.decision("pass")
+        self.assertEqual(report["checks"]["network.blocked_egress"], "pass")
+        self.assertIn(
+            report["network"]["blocked_egress_probe"]["observation"],
+            ("network_unreachable", "denied"),
+        )
+        self.assertFalse(report["network"]["metadata_probe_attempted"])
+
     def test_writable_root(self):
         report = self.decision("fail", read_only=False)
         self.assertEqual(report["checks"]["filesystem.root_writable"], "fail")
 
+    def test_isolated_network_allows_startup_with_both_probes(self):
+        self.policy["network"] = {
+            "block_metadata": True,
+            "blocked_egress_probe": {"ip": "192.0.2.1", "port": 443, "timeout_ms": 200},
+        }
+        report = self.decision("pass")
+        self.assertEqual(report["checks"]["network.metadata_reachable"], "pass")
+        self.assertEqual(report["checks"]["network.blocked_egress"], "pass")
+        self.assertTrue(report["network"]["metadata_probe_attempted"])
+        self.assertIs(report["network"]["metadata_reachable"], False)
+        self.assertEqual(report["risk_total"], 0)
+
     def test_invalid_policy_never_launches(self):
-        for invalid in [{"version": "72.0"}, {"sandbox": {"require_no_new_priv": True}}]:
+        for invalid in [
+            {"version": "72.0"},
+            {"version": "1.0", "sandbox": {"require_no_new_priv": True}},
+            {"version": "1.0", "network": {"allowed_egress_hosts": ["example.org"]}},
+        ]:
             with self.subTest(invalid=invalid):
                 self.policy = invalid
                 result = self.run_check(args=["--mode", "warn", "--exec", "/bin/echo", "STARTED"])

@@ -147,24 +147,18 @@ fn lsm_checks_process_profiles_and_enforcement_separately() {
 
 #[test]
 fn metadata_observations_do_not_turn_inconclusive_errors_into_a_pass() {
-    let mut policy = policy_from_yaml("network: {block_metadata: true}");
+    let policy = policy_from_yaml("network: {block_metadata: true}");
     for (result, expected, reachable) in [
-        (Ok(()), CheckOutcome::Fail, Some(true)),
+        (TcpObservation::Connected, CheckOutcome::Fail, Some(true)),
+        (TcpObservation::Refused, CheckOutcome::Pass, Some(false)),
+        (TcpObservation::Denied, CheckOutcome::Pass, Some(false)),
         (
-            Err(io::ErrorKind::ConnectionRefused.into()),
+            TcpObservation::NetworkUnreachable,
             CheckOutcome::Pass,
             Some(false),
         ),
-        (
-            Err(io::ErrorKind::TimedOut.into()),
-            CheckOutcome::Unknown,
-            None,
-        ),
-        (
-            Err(io::ErrorKind::Other.into()),
-            CheckOutcome::Unknown,
-            None,
-        ),
+        (TcpObservation::Timeout, CheckOutcome::Unknown, None),
+        (TcpObservation::Error, CheckOutcome::Unknown, None),
     ] {
         let mut evidence = clean();
         evidence.metadata_probe = Some(result);
@@ -177,18 +171,87 @@ fn metadata_observations_do_not_turn_inconclusive_errors_into_a_pass() {
             expected == CheckOutcome::Pass
         );
     }
-    policy
-        .network
-        .allowed_egress_hosts
-        .push("example.org".into());
-    let mut evidence = clean();
-    evidence.metadata_probe = Some(Err(io::ErrorKind::ConnectionRefused.into()));
-    let report = evaluate(&policy, Some(evidence));
+    let missing = evaluate(&policy, Some(clean()));
+    assert_eq!(missing.status, PostureStatus::Fail);
     assert_eq!(
-        report.checks["network.egress_validation_todo"],
-        CheckOutcome::Fail
+        missing.checks["network.metadata_reachable"],
+        CheckOutcome::Unknown
     );
-    assert_eq!(report.status, PostureStatus::Fail);
+    assert!(!missing.network.metadata_probe_attempted);
+    assert_eq!(missing.network.metadata_reachable, None);
+}
+
+#[test]
+fn blocked_egress_is_independent_of_metadata_and_scores() {
+    use TcpObservation::*;
+    let mut policy = policy_from_yaml(
+        "network: {blocked_egress_probe: {ip: '2001:db8::1', port: 443, timeout_ms: 300}}\nseverity: {fail_threshold: 100}"
+    );
+    for metadata in [false, true] {
+        policy.network.block_metadata = metadata;
+        let plan = policy.network.probes();
+        assert_eq!(plan.metadata.is_some(), metadata);
+        assert_eq!(plan.blocked_egress.unwrap().port, 443);
+        for (observation, outcome) in [
+            (Some(Connected), CheckOutcome::Fail),
+            (Some(Denied), CheckOutcome::Pass),
+            (Some(NetworkUnreachable), CheckOutcome::Pass),
+            (Some(Refused), CheckOutcome::Unknown),
+            (Some(Timeout), CheckOutcome::Unknown),
+            (Some(Error), CheckOutcome::Unknown),
+            (None, CheckOutcome::Unknown),
+        ] {
+            let mut evidence = clean();
+            evidence.metadata_probe = metadata.then_some(Refused);
+            evidence.egress_probe = observation;
+            let report = evaluate(&policy, Some(evidence));
+            assert_eq!(report.network.metadata_probe_attempted, metadata);
+            assert_eq!(report.checks["network.blocked_egress"], outcome);
+            assert_eq!(
+                report.network.blocked_egress_probe.unwrap().observation,
+                observation
+            );
+            assert_eq!(
+                report.status == PostureStatus::Fail,
+                outcome != CheckOutcome::Pass
+            );
+        }
+    }
+}
+
+#[test]
+fn snapshot_parser_preserves_raw_evidence_and_absent_permissions() {
+    let policy = policy_from_yaml("sandbox: {require_lsm: true}\nenforcement: {on_unknown: warn}");
+    let missing = evaluate_linux_snapshot(&policy, LinuxSnapshot::default()).unwrap();
+    assert_eq!(missing.status, PostureStatus::Warn);
+    assert_eq!(missing.checks["identity.non_root"], CheckOutcome::Unknown);
+    assert!(!missing.checks.contains_key("runtime.platform_unsupported"));
+    let snapshot = LinuxSnapshot {
+        proc_status: Some("Uid: 42 42\nGid: 42 42\nCapEff: 0".into()),
+        mountinfo: b"1 0 8:1 / / ro - overlay overlay rw".to_vec(),
+        apparmor_enabled: Some("Y\n".into()),
+        apparmor_profile: Some("service (enforce)\n".into()),
+        ..Default::default()
+    };
+    let report = evaluate_linux_snapshot(&policy, snapshot).unwrap();
+    assert_eq!(report.status, PostureStatus::Pass);
+    assert_eq!(report.identity.effective_uid, Some(42));
+    assert_eq!(report.sandbox.apparmor_enabled, Some(true));
+    assert!(report.network.blocked_egress_probe.is_none());
+    assert!(!report.checks.contains_key("network.blocked_egress"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn native_probe_detects_a_local_listener() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let target = crate::policy::TcpProbe {
+        ip: addr.ip(),
+        port: addr.port(),
+        timeout_ms: 500,
+    };
+    assert_eq!(probe_tcp(target), TcpObservation::Connected);
 }
 
 #[test]
@@ -311,22 +374,4 @@ filesystem:
         .iter()
         .any(|mount| mount.contains("docker.sock")));
     assert!(finding_ids(&report).contains(&"filesystem.suspicious_host_mount"));
-}
-
-#[test]
-fn egress_policy_is_flagged_without_metadata_probe() {
-    let policy = policy_from_yaml(
-        r#"
-network:
-  block_metadata: false
-  allowed_egress_hosts:
-    - api.example.com
-"#,
-    );
-    let mut report = PostureReport::empty();
-
-    apply_network(&policy, None, &mut report);
-
-    assert!(!report.network.metadata_probe_attempted);
-    assert!(finding_ids(&report).contains(&"network.egress_validation_todo"));
 }

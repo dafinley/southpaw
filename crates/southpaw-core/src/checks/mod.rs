@@ -1,6 +1,7 @@
 use crate::{policy::Policy, report::PostureReport, Result};
 
 mod linux;
+pub use linux::{evaluate_linux_snapshot, LinuxSnapshot};
 
 pub fn collect(policy: &Policy) -> Result<PostureReport> {
     #[cfg(target_os = "linux")]

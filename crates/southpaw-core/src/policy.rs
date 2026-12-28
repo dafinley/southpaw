@@ -1,4 +1,4 @@
-use std::{fs, path::Path};
+use std::{fs, net::IpAddr, path::Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -81,6 +81,13 @@ impl Policy {
         let sections = document
             .as_object()
             .ok_or_else(|| Error::InvalidPolicy("expected an object".into()))?;
+        if let Some(probe) = document.pointer("/network/blocked_egress_probe") {
+            if !probe.is_object() {
+                return Err(Error::InvalidPolicy(
+                    "network.blocked_egress_probe must be an object".into(),
+                ));
+            }
+        }
         for (name, value) in sections {
             if name != "version" && !value.is_object() {
                 return Err(Error::InvalidPolicy(format!("{name} must be an object")));
@@ -119,10 +126,30 @@ impl Policy {
                 )));
             }
         }
-        if self.network.metadata_probe_port == 0 || self.network.metadata_probe_timeout_ms == 0 {
+        if !self.network.allowed_egress_hosts.is_empty() {
             return Err(Error::InvalidPolicy(
-                "network.metadata_probe_port and metadata_probe_timeout_ms must be positive".into(),
+                "network.allowed_egress_hosts is unsupported; omit it or use an empty list".into(),
             ));
+        }
+        if self.network.metadata_probe_port == 0
+            || !(1..=30_000).contains(&self.network.metadata_probe_timeout_ms)
+        {
+            return Err(Error::InvalidPolicy(
+                "network.metadata_probe_port must be positive and metadata_probe_timeout_ms must be 1..=30000".into(),
+            ));
+        }
+        if let Some(probe) = self.network.blocked_egress_probe {
+            if probe.port == 0 || !(1..=30_000).contains(&probe.timeout_ms) {
+                return Err(Error::InvalidPolicy(
+                    "network.blocked_egress_probe requires a positive port and timeout_ms of 1..=30000".into(),
+                ));
+            }
+            let ip = probe.ip.to_canonical();
+            if ip.is_unspecified() || ip.is_multicast() || ip == std::net::Ipv4Addr::BROADCAST {
+                return Err(Error::InvalidPolicy(
+                    "network.blocked_egress_probe.ip must be a unicast address".into(),
+                ));
+            }
         }
         Ok(())
     }
@@ -189,6 +216,36 @@ pub struct NetworkPolicy {
     pub metadata_probe_port: u16,
     pub metadata_probe_timeout_ms: u64,
     pub allowed_egress_hosts: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_egress_probe: Option<TcpProbe>,
+}
+
+/// One TCP canary. No DNS resolution, retries or application payload.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TcpProbe {
+    pub ip: IpAddr,
+    pub port: u16,
+    pub timeout_ms: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProbePlan {
+    pub metadata: Option<TcpProbe>,
+    pub blocked_egress: Option<TcpProbe>,
+}
+
+impl NetworkPolicy {
+    pub fn probes(&self) -> ProbePlan {
+        ProbePlan {
+            metadata: self.block_metadata.then_some(TcpProbe {
+                ip: IpAddr::from([169, 254, 169, 254]),
+                port: self.metadata_probe_port,
+                timeout_ms: self.metadata_probe_timeout_ms,
+            }),
+            blocked_egress: self.blocked_egress_probe,
+        }
+    }
 }
 
 impl Default for NetworkPolicy {
@@ -198,6 +255,7 @@ impl Default for NetworkPolicy {
             metadata_probe_port: 80,
             metadata_probe_timeout_ms: 200,
             allowed_egress_hosts: Vec::new(),
+            blocked_egress_probe: None,
         }
     }
 }
@@ -269,10 +327,46 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_allowlists_are_policy_errors_before_collection() {
+        for metadata in [true, false] {
+            for mode in ["fail", "warn", "degraded"] {
+                let yaml = format!(
+                    "version: '1.0'\nnetwork: {{block_metadata: {metadata}, allowed_egress_hosts: [example.org]}}\nenforcement: {{mode: {mode}, on_unknown: warn}}"
+                );
+                let json = format!(
+                    r#"{{"version":"1.0","network":{{"block_metadata":{metadata},"allowed_egress_hosts":["example.org"]}},"enforcement":{{"mode":"{mode}","on_unknown":"warn"}}}}"#
+                );
+                for input in [yaml, json] {
+                    let err = Policy::from_str(&input, None).unwrap_err();
+                    assert!(matches!(err, crate::Error::InvalidPolicy(_)));
+                    assert!(err.to_string().contains("network.allowed_egress_hosts"));
+                }
+            }
+        }
+
+        let mut policy =
+            Policy::from_str("version: '1.0'\nnetwork: {allowed_egress_hosts: []}", None).unwrap();
+        policy
+            .network
+            .allowed_egress_hosts
+            .push("example.org".into());
+        assert!(matches!(
+            crate::check_posture(&policy),
+            Err(crate::Error::InvalidPolicy(_))
+        ));
+        assert!(matches!(
+            crate::evaluate_linux_snapshot(&policy, crate::LinuxSnapshot::default()),
+            Err(crate::Error::InvalidPolicy(_))
+        ));
+    }
+
+    #[test]
     fn rejects_invalid_documents_and_inconsistent_settings() {
         for json in [
             r#"["1.0"]"#,
             r#"{"version":"1.0","sandbox":[false,false,false]}"#,
+            r#"{"version":"1.0","network":{"blocked_egress_probe":["192.0.2.1",443,100]}}"#,
+            r#"{"version":"1.0","network":{"blocked_egress_probe":null}}"#,
             r#"{"version":"1.0","sandbox":{"require_lsm":true,"require_lsm":false}}"#,
         ] {
             assert!(Policy::from_str(json, Some("json")).is_err(), "{json}");
@@ -297,6 +391,13 @@ mod tests {
             "severity: {fail_threshold: 3}",
             "network: {metadata_probe_port: 0}",
             "network: {metadata_probe_timeout_ms: 0}",
+            "network: {metadata_probe_timeout_ms: 30001}",
+            "network: {blocked_egress_probe: {ip: example.org, port: 80, timeout_ms: 100}}",
+            "network: {blocked_egress_probe: {ip: 192.0.2.1, port: 0, timeout_ms: 100}}",
+            "network: {blocked_egress_probe: {ip: 192.0.2.1, port: 80, timeout_ms: 0}}",
+            "network: {blocked_egress_probe: {ip: 192.0.2.1, port: 80, timeout_ms: 30001}}",
+            "network: {blocked_egress_probe: {ip: 192.0.2.1, port: 80, timeout_ms: 10, typo: true}}",
+            "network: {blocked_egress_probe: {ip: 0.0.0.0, port: 80, timeout_ms: 100}}",
             "filesystem: {allowed_writable_paths: ['']}",
             "filesystem: {allowed_writable_paths: ['//']}",
             "filesystem: {allowed_writable_paths: ['tmp']}",

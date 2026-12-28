@@ -5,11 +5,12 @@ pub mod report;
 
 use std::path::Path;
 
+pub use checks::{evaluate_linux_snapshot, LinuxSnapshot};
 pub use error::{Error, Result};
 pub use policy::Policy;
 pub use report::{
-    CheckOutcome, Finding, FindingSection, FindingSeverity, FsReport, IdentityReport,
-    NetworkReport, PostureReport, PostureStatus, SandboxReport,
+    CheckOutcome, EgressReport, Finding, FindingSection, FindingSeverity, FsReport, IdentityReport,
+    NetworkReport, PostureReport, PostureStatus, SandboxReport, TcpObservation,
 };
 
 pub fn check_posture(policy: &Policy) -> Result<PostureReport> {

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::policy::{Policy, RunMode, UnknownAction};
+use crate::policy::{Policy, RunMode, TcpProbe, UnknownAction};
 
 /// Evidence for an individual check before policy modes affect startup.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -114,10 +114,29 @@ pub struct SandboxReport {
     pub selinux_enforcing: Option<bool>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TcpObservation {
+    Connected,
+    Refused,
+    Denied,
+    NetworkUnreachable,
+    Timeout,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EgressReport {
+    pub target: TcpProbe,
+    pub observation: Option<TcpObservation>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct NetworkReport {
     pub metadata_probe_attempted: bool,
     pub metadata_reachable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_egress_probe: Option<EgressReport>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

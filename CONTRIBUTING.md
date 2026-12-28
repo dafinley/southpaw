@@ -5,7 +5,7 @@ Keep wrappers thin and test their handling of malformed reports.
 
 ## Setup and tests
 
-Use Rust stable (1.88+ for the whole workspace) with rustfmt and Clippy,
+Use Rust stable (1.83+ for the CLI, 1.88+ for the whole workspace) with rustfmt and Clippy,
 Go 1.22+, Python 3.9+ and Make. From the repository root:
 
 ```sh
@@ -22,17 +22,24 @@ Cargo uses the checked-in lockfile. Once dependencies are cached, set
 | `make test` | Rust, Go, Python, real CLI smoke tests |
 | `make test-rust` | Workspace tests including Linux fixtures and CLI integration |
 | `make test-go`, `make test-python` | CLI adapter tests with fake executables |
-| `make smoke-cli` | Real Rust CLI, Python decoder and Go demo in warn mode |
+| `make smoke-cli` | Real CLI, Python decoder, Go demo and bundled policy parity |
 | `make test-node` | Build local addon and exercise Node.js and Bun |
-| `make test-deno` | Check the WASM target and type-check the Deno 2 wrapper |
+| `make test-deno` | Build WASM, run Deno 2 tests and verify restricted CLI subprocesses using Python |
 | `make test-docker` | Build the CLI in Docker and verify real Linux startup decisions |
 
-The last three targets are separate from `make test` and run in CI. Install
-the WASM target with `rustup target add wasm32-unknown-unknown`. Docker tests
+The last three targets are separate from `make test` and run in CI. See
+[Deno setup](bindings/deno/README.md) for the WASM target and matching
+wasm-bindgen CLI. Keep that CLI version in sync with Cargo.lock and CI. Docker tests
 need a Linux engine with seccomp and the usual Docker defaults. The tests
 vary the read-only root and no-new-privileges settings, run as a non-root
 user, drop capabilities and disable container networking. A daemon that
 forces no-new-privileges cannot exercise the negative case.
+
+The CLI embeds the policy files under `crates/southpaw-cli/templates`.
+Update the corresponding examples at the same time. To verify that Cargo
+can build both archives without the repository examples, run
+`cargo package --locked -p southpaw-core -p southpaw-cli` on a clean checkout.
+This checks packaging locally and does not publish anything.
 
 ## Fixtures
 
@@ -43,6 +50,8 @@ forces no-new-privileges cannot exercise the negative case.
 - Start policy documents with `version: "1.0"`. Use tiny fixtures with one
   relevant control. Include a high failure threshold to prove a required
   control blocks independently of score. Check `on_unknown` separately.
+- Nonempty `network.allowed_egress_hosts` lists are configuration errors,
+  including in warn mode. Use a valid policy to test a failing report.
 - Use [the shared fake CLI](bindings/testdata/fake-southpaw.sh) in a temporary
   directory for Python and Go tests. Check arguments, status and exit codes:
   0 pass, 1 warn/degraded, 2 fail. An invalid policy can exit 2 without a

@@ -34,36 +34,10 @@ fn run(args: &[&str], cwd: &Path) -> Output {
 
 fn write_deterministic_fail_policy(dir: &Path) -> PathBuf {
     let path = dir.join("fail.yaml");
+    // The UID sentinel cannot match a Linux user. Missing UID evidence also blocks.
     fs::write(
         &path,
-        r#"version: "1.0"
-
-identity:
-  require_non_root: false
-  allowed_uids: []
-
-filesystem:
-  allowed_writable_paths:
-    - /
-  deny_writable_root: false
-
-sandbox:
-  require_seccomp: false
-  require_lsm: false
-  require_no_new_privs: false
-
-network:
-  block_metadata: false
-  allowed_egress_hosts:
-    - api.example.com
-
-severity:
-  warn_threshold: 1
-  fail_threshold: 1
-
-enforcement:
-  mode: fail
-"#,
+        "version: '1.0'\nidentity: {allowed_uids: [4294967295]}\n",
     )
     .expect("policy written");
     path
@@ -90,6 +64,11 @@ fn invalid_policies_are_errors_even_in_warn_mode() {
         ("bad.yaml", "version: '72.0'", "unsupported policy version"),
         ("bad.yaml", "version: '1.0'\nsandbox:", "sandbox"),
         ("bad.yaml", "identity: {}", "version"),
+        (
+            "unsupported.yaml",
+            "version: '1.0'\nnetwork: {allowed_egress_hosts: [example.org]}",
+            "network.allowed_egress_hosts",
+        ),
     ] {
         fs::write(dir.join(file), input).unwrap();
         let output = run(
@@ -134,7 +113,10 @@ fn flags_override_all_environment_defaults() {
     assert_eq!(output.status.code(), Some(2));
     let json = stdout_json(&output);
     assert_eq!(json["status"], "fail");
-    assert_eq!(json["checks"]["network.egress_validation_todo"], "fail");
+    assert!(matches!(
+        json["checks"]["identity.allowed_uids"].as_str(),
+        Some("fail" | "unknown")
+    ));
 }
 
 #[test]
@@ -209,7 +191,10 @@ fn help_and_version_succeed() {
 
     let version = run(&["--version"], &dir);
     assert!(version.status.success());
-    assert!(String::from_utf8_lossy(&version.stdout).starts_with("southpaw "));
+    assert_eq!(
+        String::from_utf8_lossy(&version.stdout).trim(),
+        concat!("southpaw ", env!("CARGO_PKG_VERSION"))
+    );
 }
 
 #[test]
@@ -253,8 +238,8 @@ fn json_output_and_exit_codes_cover_fail_and_warn() {
         .filter_map(|finding| finding["id"].as_str())
         .collect();
     assert!(
-        finding_ids.contains(&"network.egress_validation_todo")
-            || finding_ids.contains(&"runtime.platform_unsupported")
+        finding_ids.contains(&"identity.allowed_uids")
+            || finding_ids.contains(&"identity.allowed_uids_unknown")
     );
 
     let warn = run(

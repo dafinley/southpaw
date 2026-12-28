@@ -1,7 +1,7 @@
 PYTHON ?= python3
 CARGO_TARGET_DIR ?= target
 
-.PHONY: fmt check test test-rust test-go test-python smoke-cli test-node test-deno test-docker
+.PHONY: fmt check test test-rust test-go test-python smoke-cli test-node build-deno test-deno test-docker
 
 fmt:
 	cargo fmt --all
@@ -35,9 +35,13 @@ test-node:
 	node bindings/node/test.mjs
 	bun bindings/node/test.mjs
 
-test-deno:
-	cargo check --locked -p southpaw-deno-wasm --target wasm32-unknown-unknown
-	deno check bindings/deno/mod.ts
+build-deno:
+	cargo build --locked --release -p southpaw-deno-wasm --target wasm32-unknown-unknown
+	wasm-bindgen --target deno --out-dir bindings/deno/pkg "$(CARGO_TARGET_DIR)/wasm32-unknown-unknown/release/southpaw_deno_wasm.wasm"
+
+test-deno: build-deno
+	deno test --no-prompt --allow-net=127.0.0.1 --allow-read=bindings/deno/pkg bindings/deno/mod_test.ts
+	$(PYTHON) -B tests/deno.py
 
 test-docker:
 	$(PYTHON) -B tests/docker.py

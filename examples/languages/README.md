@@ -25,7 +25,8 @@ export PATH="$PWD/target/debug:$PATH"
 - `rust`: Rust crate linked directly into the app
 
 To try the in-process Node/Bun addon, see [the native binding](../../bindings/node/README.md).
-The Deno WASM wrapper does not collect Linux evidence. Use the CLI for Deno.
+For in-process Deno checks, see [the Deno binding](../../bindings/deno/README.md).
+The CLI demo keeps Linux inspection separate from application permissions.
 
 Demo policies require a non-root user, allow all writable mounts, disable
 metadata probing and set `on_unknown: warn`. Unsupported platforms report

@@ -1,20 +1,17 @@
-#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
-
-use std::{fs, io};
-
 #[cfg(target_os = "linux")]
 use std::{
-    net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream},
+    fs, io,
+    net::{SocketAddr, TcpStream},
     time::Duration,
 };
 
 use crate::{
     policy::Policy,
     report::{
-        Finding,
+        EgressReport, Finding,
         FindingSection::{Filesystem, Identity, Network, Runtime, Sandbox},
         FindingSeverity::{Fail, Warn},
-        PostureReport, SandboxReport,
+        PostureReport, SandboxReport, TcpObservation,
     },
 };
 
@@ -56,28 +53,96 @@ pub(super) struct Evidence {
     status: Option<ProcStatusSnapshot>,
     mounts: MountTable,
     lsm: LsmEvidence,
-    metadata_probe: Option<io::Result<()>>,
+    metadata_probe: Option<TcpObservation>,
+    egress_probe: Option<TcpObservation>,
+}
+
+/// Raw input from a trusted in-process Linux collector, including Deno.
+/// Missing observations stay unknown. This is not an attestation format.
+#[derive(Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LinuxSnapshot {
+    pub proc_status: Option<String>,
+    #[serde(skip)]
+    pub mountinfo: Vec<u8>,
+    pub apparmor_enabled: Option<String>,
+    pub apparmor_profile: Option<String>,
+    pub selinux_enforce: Option<String>,
+    pub attr_current: Option<String>,
+    pub metadata_probe: Option<TcpObservation>,
+    pub egress_probe: Option<TcpObservation>,
+}
+
+impl From<LinuxSnapshot> for Evidence {
+    fn from(raw: LinuxSnapshot) -> Self {
+        Self {
+            status: raw.proc_status.as_deref().map(parse_proc_status),
+            mounts: parse_mountinfo(raw.mountinfo),
+            lsm: LsmEvidence {
+                apparmor_enabled: raw
+                    .apparmor_enabled
+                    .as_deref()
+                    .and_then(|v| match v.trim() {
+                        "Y" | "y" | "1" => Some(true),
+                        "N" | "n" | "0" => Some(false),
+                        _ => None,
+                    }),
+                apparmor_profile: raw.apparmor_profile.map(trim_label),
+                selinux_enforcing: raw.selinux_enforce.as_deref().and_then(|v| match v.trim() {
+                    "1" => Some(true),
+                    "0" => Some(false),
+                    _ => None,
+                }),
+                current: raw.attr_current.map(trim_label),
+            },
+            metadata_probe: raw.metadata_probe,
+            egress_probe: raw.egress_probe,
+        }
+    }
+}
+
+fn trim_label(value: String) -> String {
+    value.trim_end_matches(['\0', '\n']).trim().to_owned()
+}
+
+pub fn evaluate_linux_snapshot(
+    policy: &Policy,
+    snapshot: LinuxSnapshot,
+) -> crate::Result<PostureReport> {
+    policy.validate()?;
+    Ok(evaluate(policy, Some(snapshot.into())))
+}
+
+#[cfg(target_os = "linux")]
+fn probe_tcp(target: crate::policy::TcpProbe) -> TcpObservation {
+    let addr = SocketAddr::new(target.ip, target.port);
+    let timeout = Duration::from_millis(target.timeout_ms);
+    match TcpStream::connect_timeout(&addr, timeout) {
+        Ok(_) => TcpObservation::Connected,
+        Err(err) => match err.kind() {
+            io::ErrorKind::ConnectionRefused => TcpObservation::Refused,
+            io::ErrorKind::PermissionDenied => TcpObservation::Denied,
+            io::ErrorKind::NetworkUnreachable => TcpObservation::NetworkUnreachable,
+            io::ErrorKind::TimedOut => TcpObservation::Timeout,
+            _ => TcpObservation::Error,
+        },
+    }
 }
 
 #[cfg(target_os = "linux")]
 pub(super) fn collect(policy: &Policy) -> PostureReport {
-    let status = fs::read_to_string("/proc/self/status").ok();
-    let evidence = Evidence {
-        status: status.as_deref().map(parse_proc_status),
-        mounts: fs::read("/proc/self/mountinfo")
-            .map(parse_mountinfo)
-            .unwrap_or_default(),
-        lsm: LsmEvidence::read(),
-        metadata_probe: policy.network.block_metadata.then(|| {
-            let timeout = Duration::from_millis(policy.network.metadata_probe_timeout_ms);
-            let addr = SocketAddr::new(
-                IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
-                policy.network.metadata_probe_port,
-            );
-            TcpStream::connect_timeout(&addr, timeout).map(drop)
-        }),
+    let probes = policy.network.probes();
+    let snapshot = LinuxSnapshot {
+        proc_status: fs::read_to_string("/proc/self/status").ok(),
+        mountinfo: fs::read("/proc/self/mountinfo").unwrap_or_default(),
+        apparmor_enabled: fs::read_to_string("/sys/module/apparmor/parameters/enabled").ok(),
+        apparmor_profile: fs::read_to_string("/proc/self/attr/apparmor/current").ok(),
+        selinux_enforce: fs::read_to_string("/sys/fs/selinux/enforce").ok(),
+        attr_current: fs::read_to_string("/proc/self/attr/current").ok(),
+        metadata_probe: probes.metadata.map(probe_tcp),
+        egress_probe: probes.blocked_egress.map(probe_tcp),
     };
-    evaluate(policy, Some(evidence))
+    evaluate(policy, Some(snapshot.into()))
 }
 
 pub(super) fn evaluate(policy: &Policy, evidence: Option<Evidence>) -> PostureReport {
@@ -114,7 +179,12 @@ pub(super) fn evaluate(policy: &Policy, evidence: Option<Evidence>) -> PostureRe
     apply_identity(policy, &status, &mut report);
     apply_filesystem(policy, &evidence.mounts, &mut report);
     apply_sandbox(policy, &status, evidence.lsm, &mut report);
-    apply_network(policy, evidence.metadata_probe, &mut report);
+    apply_network(
+        policy,
+        evidence.metadata_probe,
+        evidence.egress_probe,
+        &mut report,
+    );
     report.evaluate_against(policy);
     report
 }
@@ -339,29 +409,6 @@ struct LsmEvidence {
     current: Option<String>,
 }
 
-impl LsmEvidence {
-    fn read() -> Self {
-        Self {
-            apparmor_enabled: read_trimmed("/sys/module/apparmor/parameters/enabled").and_then(
-                |v| match v.as_str() {
-                    "Y" | "y" | "1" => Some(true),
-                    "N" | "n" | "0" => Some(false),
-                    _ => None,
-                },
-            ),
-            apparmor_profile: read_trimmed("/proc/self/attr/apparmor/current"),
-            selinux_enforcing: read_trimmed("/sys/fs/selinux/enforce").and_then(|v| {
-                match v.as_str() {
-                    "1" => Some(true),
-                    "0" => Some(false),
-                    _ => None,
-                }
-            }),
-            current: read_trimmed("/proc/self/attr/current"),
-        }
-    }
-}
-
 fn apparmor_enforcing(profile: &str) -> Option<bool> {
     if profile == "unconfined" {
         return Some(false);
@@ -480,19 +527,36 @@ fn apply_sandbox(
     }
 }
 
-fn apply_network(policy: &Policy, probe: Option<io::Result<()>>, report: &mut PostureReport) {
-    if !policy.network.allowed_egress_hosts.is_empty() {
-        report.record(
-            policy,
-            Some(false),
-            Finding::new(
-                "network.egress_validation_todo",
-                Network,
-                "allowed_egress_hosts is unsupported and cannot be enforced",
-                Fail,
-                10,
-            ),
+fn apply_network(
+    policy: &Policy,
+    probe: Option<TcpObservation>,
+    egress: Option<TcpObservation>,
+    report: &mut PostureReport,
+) {
+    use TcpObservation::*;
+    if let Some(target) = policy.network.blocked_egress_probe {
+        report.network.blocked_egress_probe = Some(EgressReport {
+            target,
+            observation: egress,
+        });
+        let blocked = match egress {
+            Some(Connected) => Some(false),
+            Some(Denied | NetworkUnreachable) => Some(true),
+            // Refusal could mean the destination is reachable but the service is down.
+            Some(Refused | Timeout | Error) | None => None,
+        };
+        let mut finding = Finding::new(
+            "network.blocked_egress",
+            Network,
+            "TCP connection to the blocked egress target succeeded",
+            Fail,
+            9,
         );
+        finding.details.insert("ip".into(), target.ip.to_string());
+        finding
+            .details
+            .insert("port".into(), target.port.to_string());
+        report.record(policy, blocked, finding);
     }
     if !policy.network.block_metadata {
         return;
@@ -507,17 +571,13 @@ fn apply_network(policy: &Policy, probe: Option<io::Result<()>>, report: &mut Po
         9,
     );
     let reachable = match probe {
-        Some(Ok(())) => Some(true),
-        Some(Err(err))
-            if matches!(
-                err.kind(),
-                io::ErrorKind::ConnectionRefused | io::ErrorKind::PermissionDenied
-            ) =>
-        {
-            Some(false)
-        }
-        Some(Err(err)) => {
-            finding.details.insert("error".into(), err.to_string());
+        Some(Connected) => Some(true),
+        // A closed metadata port is sufficient here, unlike the egress canary.
+        Some(Refused | Denied | NetworkUnreachable) => Some(false),
+        Some(reason @ (Timeout | Error)) => {
+            finding
+                .details
+                .insert("error".into(), format!("{reason:?}"));
             None
         }
         None => None,
@@ -613,12 +673,6 @@ fn path_allowed_by_policy(path: &str, allowed_paths: &[String]) -> bool {
     allowed_paths
         .iter()
         .any(|base| std::path::Path::new(path).starts_with(base))
-}
-
-fn read_trimmed(path: &str) -> Option<String> {
-    fs::read_to_string(path)
-        .ok()
-        .map(|v| v.trim_end_matches(['\0', '\n']).trim().to_string())
 }
 
 fn decode_capabilities(mask: u64) -> Vec<String> {

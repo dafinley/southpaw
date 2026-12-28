@@ -4,8 +4,6 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
 COPY bindings/node/native/ bindings/node/native/
 COPY bindings/deno/wasm/ bindings/deno/wasm/
-COPY examples/southpaw.yaml examples/
-COPY examples/policies/ examples/policies/
 RUN cargo test --locked && cargo build --locked -p southpaw-cli
 
 FROM debian:bookworm-slim
