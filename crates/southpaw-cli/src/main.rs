@@ -136,7 +136,7 @@ fn run() -> Result<i32, String> {
     }
     let report = southpaw_core::check_posture(&policy).map_err(|e| e.to_string())?;
 
-    print_report(&report, args.output_format)?;
+    print_report(&report, args.output_format, !exec_cmd.is_empty())?;
 
     if !exec_cmd.is_empty() && report.status != PostureStatus::Fail {
         std::io::stdout().flush().map_err(|e| e.to_string())?;
@@ -315,7 +315,7 @@ usage:
 options:
   --policy <file>     Path to policy file (default: $SOUTHPAW_POLICY or southpaw.yaml)
   --format text|json  Output format (default: text)
-  --json              Shorthand for --format json
+  --json              Shorthand for --format json (one line with --exec)
   --mode <mode>       Override enforcement mode (warn|fail|degraded)
   --exec <cmd> ...    Run <cmd> if permitted, forwarding all remaining arguments
   -h, --help          Show this help
@@ -345,10 +345,20 @@ environment variables:
     );
 }
 
-fn print_report(report: &PostureReport, output_format: OutputFormat) -> Result<(), String> {
+fn print_report(
+    report: &PostureReport,
+    output_format: OutputFormat,
+    entrypoint: bool,
+) -> Result<(), String> {
     match output_format {
         OutputFormat::Json => {
-            let json = serde_json::to_string_pretty(report).map_err(|e| e.to_string())?;
+            // Container logs can interleave stderr diagnostics with individual stdout lines.
+            let json = if entrypoint {
+                serde_json::to_string(report)
+            } else {
+                serde_json::to_string_pretty(report)
+            }
+            .map_err(|e| e.to_string())?;
             println!("{json}");
         }
         OutputFormat::Text => {

@@ -77,8 +77,10 @@ deployment inputs. The default policy file is `southpaw.yaml`.
 The CLI prints its report before launching. Pass the executable and arguments as
 separate tokens after `--exec`. Southpaw forwards all of them, including
 `--help` and `--version`, without shell parsing. On Unix the application
-replaces Southpaw and its exit status applies. Use a check without `--exec`
-when stdout must contain a single JSON report.
+replaces Southpaw and its exit status applies. With `--json --exec`, the
+report is a single line on stdout, even when startup is blocked. Application
+output can follow; diagnostics go to stderr. Omit `--exec` to get just the
+pretty-printed JSON report.
 
 ## Policy and reports
 

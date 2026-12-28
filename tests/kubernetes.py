@@ -38,7 +38,9 @@ class KubernetesDemo(unittest.TestCase):
                         self.assertEqual(container["state"]["terminated"]["exitCode"], code)
                         logs = kubectl(*scope, "logs", "job/southpaw-demo")
                         # kubectl combines the JSON report, CLI diagnostics and application output.
-                        report, _ = json.JSONDecoder().raw_decode(logs[logs.index("{"):])
+                        records = [line for line in logs.splitlines() if line.startswith("{")]
+                        self.assertEqual(len(records), 1, logs)
+                        report = json.loads(records[0])
                         self.assertEqual(report["status"], expected, logs)
                         self.assertEqual(report["checks"]["identity.allowed_uids"], expected, logs)
                         self.assertEqual("APPLICATION_STARTED" in logs.splitlines(), expected == "pass", logs)

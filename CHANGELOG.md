@@ -2,6 +2,9 @@
 
 ## 0.4.0 (unreleased)
 
+- Entrypoint checks with `--json --exec` now emit one JSON line so merged
+  container logs do not split the report around launch diagnostics. Standalone
+  JSON output and the report schema are unchanged.
 - Added static Linux amd64 and arm64 CLI archives, a non-root scratch image,
   a multi-platform OCI export and a Kubernetes startup example.
 - Added offline consumer tests, SHA-256 checksums, a CLI dependency SBOM
