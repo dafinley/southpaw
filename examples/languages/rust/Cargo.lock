@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "southpaw-core"
-version = "0.4.0-dev.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -127,14 +127,14 @@ dependencies = [
 
 [[package]]
 name = "southpaw-runtime"
-version = "0.4.0-dev.0"
+version = "0.4.0"
 dependencies = [
  "southpaw-core",
 ]
 
 [[package]]
 name = "southpaw-rust-demo"
-version = "0.4.0-dev.0"
+version = "0.4.0"
 dependencies = [
  "southpaw-runtime",
 ]

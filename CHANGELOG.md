@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 (unreleased)
+## 0.4.0
 
 - Entrypoint checks with `--json --exec` now emit one JSON line so merged
   container logs do not split the report around launch diagnostics. Standalone
@@ -10,8 +10,8 @@
 - Added offline consumer tests, SHA-256 checksums, a CLI dependency SBOM
   and GitHub release rehearsals with live Kubernetes checks. Attested drafts
   are restricted to manual runs on stable tags.
-- Added a Linux glibc npm candidate with both native prebuilds. Python still
-  requires a matching CLI. Nothing is published by the local packaging commands.
+- Added a Linux glibc npm tarball with both native prebuilds. Python still
+  requires a matching CLI. This release targets GitHub, not package registries.
 - The Rust wrapper and Python distribution now use `southpaw-runtime` to
   avoid registry collisions. Rust path dependencies must specify
   `package = "southpaw-runtime"`. Imports stay `southpaw`; the CLI and

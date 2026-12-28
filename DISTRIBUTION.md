@@ -1,8 +1,9 @@
 # Distribution and adoption
 
-v0.4.0 is in development. These are local builds and release candidates,
-not an announcement of public packages. For a one-command application demo,
-see [the Docker quick start](README.md#try-it).
+Southpaw v0.4.0 targets [GitHub Releases](https://github.com/dafinley/southpaw/releases),
+not package or container registries. [Verify downloaded assets](#verify-a-signed-release)
+before use, or build locally from source. For an application demo, see
+[the Docker quick start](README.md#try-it).
 
 ## Linux CLI
 
@@ -61,7 +62,7 @@ docker buildx rm southpaw-release
 - The source and CI tests for [Bun](bindings/node/README.md) and
   [Deno](bindings/deno/README.md) remain separate from the artifact smoke tests.
 
-| Consumer | Candidate artifact and usage |
+| Consumer | Artifact and usage |
 | --- | --- |
 | Rust | `southpaw-runtime` exposes the `southpaw` library. See the [path dependency](examples/languages/rust/Cargo.toml). Cargo verifies it and the `southpaw-core` and `southpaw-cli` crates together. |
 | Python | [Install the wheel](bindings/python/README.md) in a fresh environment. Distribution `southpaw-runtime`, import `southpaw`. Supply the same version of the CLI. |
@@ -81,18 +82,18 @@ this project. Candidate names are not reservations.
 2. Push a `codex/v*` branch to run both CI and the [Distribution rehearsal](.github/workflows/release.yml).
    Check both results: the rehearsal runs a disposable Kubernetes cluster and
    uploads the `southpaw-distribution` Actions artifact for 14 days. Branch
-   pushes cannot sign or create releases. Once on the default branch, the
-   workflow can also be run manually with **draft unchecked**.
-3. Before a real release, configure the GitHub `release` environment with
-   required reviewers and tag restrictions. Protect release tags. A workflow
-   naming an environment does not set up reviewer protection. Review the
-   changelog, remove prerelease suffixes, rerun checks, and tag the approved
-   commit on main using `vX.Y.Z`.
+   pushes cannot sign or create releases. A manual run with **draft unchecked**
+   also performs a rehearsal.
+3. Confirm the GitHub `release` environment requires approval and allows only
+   version tags. Check the release tag rules and release immutability settings.
+   Remove prerelease suffixes, review the changelog and merge through a PR
+   with passing CI. Verify CI on main before tagging that commit `vX.Y.Z`.
 4. To request a draft, dispatch on that **tag** with `draft=true`. The job
    requires matching stable versions, a commit reachable from main, successful
    CI and a verified build. It signs GitHub artifact provenance and creates a
    draft only. Attestations are recorded independently of draft visibility.
-   Review the files and notes before making any release public.
+   Review the files and notes before publishing. Published assets are
+   immutable; use a new version for corrections.
 5. Registry publication is separate and not automated here. Confirm namespace
    ownership and configure trusted publishers before publishing to crates.io
    (core first, then CLI and runtime), PyPI or npm. Publish only the staged
@@ -101,14 +102,18 @@ this project. Candidate names are not reservations.
 
 ## Verify a signed release
 
-For a future attested release, set `TAG` to the trusted stable tag you intended
-to install. Run this in a clean directory containing all release assets, before
-extracting or executing any files:
+Use a recent GitHub CLI and an empty directory. Set `TAG` to the trusted
+stable tag you intend to install. Download all assets, verify the checksum
+manifest's provenance, then check every listed file before extracting or
+executing anything:
 
 ```sh
+set -e
+TAG=v0.4.0
+gh release download "$TAG" --repo dafinley/southpaw
 gh attestation verify SHA256SUMS --repo dafinley/southpaw \
   --signer-workflow dafinley/southpaw/.github/workflows/release.yml \
-  --source-ref "refs/tags/${TAG:?set TAG to the expected stable tag}"
+  --source-ref "refs/tags/$TAG"
 sha256sum -c SHA256SUMS
 ```
 

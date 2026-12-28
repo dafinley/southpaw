@@ -40,13 +40,13 @@ For a reproducible Linux run, use `make test-docker` or a
 | Need | Start here |
 | --- | --- |
 | Any container, including Go and Deno | [Copy the static CLI into the app image](examples/docker/README.md) |
-| Linux CLI tarballs without installing Rust | `make dist-cli` with Docker and Python 3.11+ |
+| Linux CLI tarballs without installing Rust | [Verify a GitHub release](DISTRIBUTION.md#verify-a-signed-release) or run `make dist-cli` with Docker and Python 3.11+ |
 | In-process checks | [Rust](examples/languages/rust/README.md), [Node/Bun](bindings/node/README.md), [Deno](bindings/deno/README.md) |
 | CLI adapters | [Python](bindings/python/README.md), [Go](bindings/go/README.md) |
 
-v0.4.0 is in development. Use [local packages](DISTRIBUTION.md) until
-registry releases are confirmed. The bare `southpaw` packages on PyPI and
-crates.io are not this project.
+For v0.4.0, use [GitHub Releases](https://github.com/dafinley/southpaw/releases)
+or [build from source](DISTRIBUTION.md). Registry publishing is deferred.
+The bare `southpaw` packages on PyPI and crates.io are not this project.
 
 ## Gate an application
 
@@ -117,6 +117,14 @@ enforcement:
 The JSON report includes `status`, `checks`, `findings`, `risk_total`,
 `warn_threshold`, `fail_threshold`, `identity`, `filesystem`, `sandbox` and
 `network`. A finding's `score` contributes to `risk_total`.
+
+## Upgrading to 0.4.0
+
+Keep policy version `"1.0"`. Rust path dependencies now need
+`package = "southpaw-runtime"`; Python's distribution has the same new
+name. Both still import as `southpaw`. Use the matching CLI with the
+Python and Go wrappers. When parsing `--json --exec` logs, read the startup
+report as one JSON line before application output.
 
 ## Upgrading to 0.3.0
 
